@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>rust-pptx // Documentation</title>
+  <meta name="description" content="ppt-master 互換の SVG-to-DrawingML PPTX 生成 CLI・ローカル MCP サーバー・Web UI を 1 バイナリに統合した rust-pptx の公式ドキュメント。" />
+  <style>
+    :root {
+      --bg: #0b0a09;
+      --bg-panel: #141210;
+      --bg-code: #0f0e0d;
+      --line: #2a2623;
+      --line-strong: #3d3631;
+      --ink: #f4efe8;
+      --ink-muted: #a89f93;
+      --accent: #ff6422;
+      --accent-soft: rgba(255, 100, 34, 0.14);
+      --ok: #4ade80;
+      --warn: #fbbf24;
+      --err: #f87171;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      line-height: 1.7;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(1200px 640px at 12% -8%, rgba(255, 100, 34, 0.16), transparent 60%),
+        radial-gradient(900px 520px at 92% 8%, rgba(255, 100, 34, 0.08), transparent 62%);
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0.055;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .layout {
+      max-width: 1220px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr);
+      gap: 32px;
+      padding: 28px 24px 72px;
+      position: relative;
+      z-index: 1;
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 24px;
+      align-self: start;
+      border: 1px solid var(--line);
+      background: rgba(20, 18, 16, 0.85);
+      padding: 18px 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 14px;
+    }
+    .brand-bar { width: 4px; height: 18px; background: var(--accent); display: inline-block; }
+
+    .nav { display: flex; flex-direction: column; gap: 4px; }
+    .nav a {
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 6px 8px;
+      border-left: 2px solid transparent;
+    }
+    .nav a:hover {
+      color: var(--ink);
+      background: var(--accent-soft);
+      border-left-color: var(--accent);
+      text-decoration: none;
+    }
+
+    .meta-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    main { min-width: 0; }
+
+    .hero {
+      border: 1px solid var(--line-strong);
+      background: rgba(20, 18, 16, 0.86);
+      padding: 28px 28px 24px;
+      margin-bottom: 28px;
+    }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      color: var(--accent);
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 4vw, 38px);
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+    .lead { margin: 0 0 18px; color: var(--ink-muted); font-size: 15px; }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .stat {
+      border: 1px solid var(--line);
+      background: var(--bg-code);
+      padding: 10px 12px;
+    }
+    .stat-k { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-muted); }
+    .stat-v { font-family: var(--font-mono); font-size: 15px; font-weight: 700; color: var(--ink); }
+
+    section {
+      border: 1px solid var(--line);
+      background: rgba(20, 18, 16, 0.82);
+      padding: 24px 26px;
+      margin-bottom: 22px;
+    }
+    h2 {
+      margin: 0 0 14px;
+      font-size: 18px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 10px;
+    }
+    .sec-no {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--accent);
+    }
+    h3 { margin: 18px 0 8px; font-size: 14.5px; color: var(--ink); }
+
+    p { margin: 0 0 12px; font-size: 14px; color: #ddd6cc; }
+    ul { margin: 0 0 12px; padding-left: 20px; font-size: 14px; color: #ddd6cc; }
+    li { margin-bottom: 4px; }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: var(--bg-code);
+      border: 1px solid var(--line);
+      padding: 1px 5px;
+      color: #ffd0b8;
+    }
+    pre {
+      position: relative;
+      margin: 10px 0 14px;
+      padding: 14px 16px;
+      background: var(--bg-code);
+      border: 1px solid var(--line-strong);
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #f4efe8;
+    }
+    pre code { border: none; padding: 0; background: transparent; color: inherit; }
+
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--bg-panel);
+      color: var(--ink-muted);
+      border: 1px solid var(--line-strong);
+      padding: 3px 8px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { color: var(--ink); border-color: var(--accent); }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 14px;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+    th {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .badge {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border: 1px solid var(--line-strong);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(74, 222, 128, 0.4); }
+    .badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.4); }
+    .badge.err { color: var(--err); border-color: rgba(248, 113, 113, 0.4); }
+
+    .tpl-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .tpl-tab {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--bg-code);
+      color: var(--ink-muted);
+      border: 1px solid var(--line-strong);
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    .tpl-tab[aria-selected="true"] {
+      color: var(--ink);
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .tpl-stage {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border: 1px solid var(--line-strong);
+      background: #080706;
+      overflow: hidden;
+    }
+    .tpl-stage svg { width: 100%; height: 100%; display: block; }
+    .tpl-meta {
+      margin-top: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; padding: 16px; }
+      .sidebar { position: static; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-bar" aria-hidden="true"></span>
+        <span>RUST-PPTX // DOCS</span>
+      </div>
+      <nav class="nav" aria-label="ドキュメント目次">
+        <a href="#overview">01 // OVERVIEW</a>
+        <a href="#quickstart">02 // QUICKSTART</a>
+        <a href="#cli">03 // CLI COMMANDS</a>
+        <a href="#mcp">04 // MCP INTERFACE</a>
+        <a href="#svg-contract">05 // SVG CONTRACT</a>
+        <a href="#quality-lint">06 // QUALITY LINT</a>
+        <a href="#templates">07 // TEMPLATES</a>
+        <a href="#security">08 // SECURITY</a>
+      </nav>
+      <div class="meta-pills">
+        <span>Rust Edition 2024</span>
+        <span>Single Binary (~7.5MB)</span>
+        <span><a href="https://github.com/hirakawaxxx/rust-pptx">GitHub Repository</a></span>
+      </div>
+    </aside>
+
+    <main>
+      <header class="hero" id="overview">
+        <div class="eyebrow">STATIC SINGLE-BINARY PPTX ENGINE</div>
+        <h1>rust-pptx</h1>
+        <p class="lead">
+          <code>ppt-master</code> 互換の SVG 規約から、PowerPoint / Keynote で直接編集できるネイティブ DrawingML PPTX を生成する静的シングルバイナリ。
+          CLI・ローカル Streamable HTTP MCP サーバー・SQLite 版管理・<code>resvg</code> PNG プレビュー・ローカル Web UI を 1 バイナリに統合しています。
+        </p>
+        <div class="stats">
+          <div class="stat"><div class="stat-k">BINARY SIZE</div><div class="stat-v">~7.5 MB</div></div>
+          <div class="stat"><div class="stat-k">CANVAS</div><div class="stat-v">1280×720 (16:9)</div></div>
+          <div class="stat"><div class="stat-k">MCP TRANSPORT</div><div class="stat-v">127.0.0.1 HTTP</div></div>
+          <div class="stat"><div class="stat-k">STORAGE</div><div class="stat-v">Bundled SQLite</div></div>
+        </div>
+      </header>
+
+      <section id="quickstart">
+        <h2><span class="sec-no">02</span> クイックスタート</h2>
+        <pre><code># リリースビルド
+cargo build --release
+
+# MCP サーバー + ローカル Web UI を起動 (http://127.0.0.1:3030)
+./target/release/rust-pptx serve --port 3030
+
+# SVG ファイルの規約・品質チェック
+./target/release/rust-pptx check assets/templates/*.svg
+
+# SVG 群から直接 PPTX をビルド
+./target/release/rust-pptx build -o deck.pptx assets/templates/01_cover.svg assets/templates/04_summary.svg</code></pre>
+        <p>
+          <code>serve</code> を起動すると、<code>http://127.0.0.1:3030/</code> でローカル Web UI、
+          <code>http://127.0.0.1:3030/mcp</code> で Streamable HTTP MCP エンドポイントが同一の SQLite DB を共有して動作します。
+        </p>
+      </section>
+
+      <section id="cli">
+        <h2><span class="sec-no">03</span> CLI サブコマンド</h2>
+        <table>
+          <thead>
+            <tr><th>コマンド</th><th>用途</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>rust-pptx serve [--port 3030]</code></td><td>ローカル MCP サーバー + Web UI（<code>127.0.0.1</code> 限定）を起動</td></tr>
+            <tr><td><code>rust-pptx build -o out.pptx &lt;svg...&gt;</code></td><td>SVG ファイル群を検証し、ネイティブ DrawingML PPTX を生成</td></tr>
+            <tr><td><code>rust-pptx build --project &lt;id&gt; -o out.pptx</code></td><td>SQLite に保存されたプロジェクトから PPTX を出力（履歴記録付き）</td></tr>
+            <tr><td><code>rust-pptx check [--json] &lt;svg...&gt;</code></td><td>SVG 規約検証（fail-closed）と視覚品質 Lint 警告を出力</td></tr>
+            <tr><td><code>rust-pptx preview -i slide.svg -o out.png [--scale 1.0]</code></td><td>内蔵 <code>resvg</code> で Chromium なしに PNG プレビューを描画</td></tr>
+            <tr><td><code>rust-pptx project list|show|rollback</code></td><td>SQLite 内のプロジェクト一覧・詳細確認・リビジョン巻き戻し</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="mcp">
+        <h2><span class="sec-no">04</span> MCP インターフェース</h2>
+        <h3>Tools</h3>
+        <table>
+          <thead><tr><th>ツール名</th><th>説明</th></tr></thead>
+          <tbody>
+            <tr><td><code>ping</code></td><td>疎通確認</td></tr>
+            <tr><td><code>create_project</code></td><td>プレゼンプロジェクトと <code>design_spec</code> を SQLite に作成</td></tr>
+            <tr><td><code>list_projects</code></td><td>保存済みプロジェクト一覧を取得</td></tr>
+            <tr><td><code>upsert_slide</code></td><td>スライド SVG・ノートを保存し、リビジョン追加 + 規約検証 + Lint 警告を返却</td></tr>
+            <tr><td><code>get_slide</code></td><td>指定ページの現行 SVG・メタデータ・検証状態を取得</td></tr>
+            <tr><td><code>preview_slide</code></td><td><code>resvg</code> で PNG レンダリングし、Base64 画像として返却</td></tr>
+            <tr><td><code>export_pptx</code></td><td>全スライドを検証（fail-closed）した上で PPTX を書き出し、履歴を記録</td></tr>
+          </tbody>
+        </table>
+
+        <h3>Prompts &amp; Resources</h3>
+        <ul>
+          <li><strong>Prompts:</strong> <code>strategist</code>（設計書 <code>design_spec</code> 作成）、<code>executor</code>（規約準拠 SVG 生成）</li>
+          <li><strong>Resources:</strong> <code>rust-pptx://docs/svg-contract</code>、<code>rust-pptx://projects/{project_id}/status</code>、<code>rust-pptx://templates/{name}</code></li>
+        </ul>
+      </section>
+
+      <section id="svg-contract">
+        <h2><span class="sec-no">05</span> SVG 規約（Fail-Closed）</h2>
+        <p>
+          ルート要素は <code>&lt;svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"&gt;</code> が必須です（1px = 9,525 EMU）。
+          許可リスト外の要素やイベント属性はエラーとして拒否し、<code>invalid</code> スライドが残っているプロジェクトは PPTX エクスポートできません。
+        </p>
+        <table>
+          <thead><tr><th>カテゴリ</th><th>許可要素</th><th>DrawingML 変換</th></tr></thead>
+          <tbody>
+            <tr><td>構造・リンク</td><td><code>svg, defs, g, a, use, title, desc</code></td><td>スタイル/transform 継承、<code>&lt;a href&gt;</code> は <code>a:hlinkClick</code> 外部リンク、<code>&lt;use&gt;</code> は参照先展開</td></tr>
+            <tr><td>基本図形</td><td><code>rect, circle, ellipse</code></td><td>プリセット図形（回転・せん断された楕円は 3 次ベジェ曲線へ厳密変換）</td></tr>
+            <tr><td>線・パス</td><td><code>line, polygon, polyline, path</code></td><td><code>a:custGeom</code>（楕円弧コマンド含む）</td></tr>
+            <tr><td>テキスト</td><td><code>text, tspan</code></td><td>編集可能テキストボックス（CJK/ASCII 幅推定・独立 <code>tspan x/y</code> 対応）</td></tr>
+            <tr><td>画像・塗り</td><td><code>image, linearGradient, radialGradient, stop</code></td><td><code>ppt/media/</code> 埋め込み + <code>a:gradFill</code></td></tr>
+          </tbody>
+        </table>
+        <p>
+          <span class="badge err">禁止</span>
+          <code>script</code>, <code>foreignObject</code>, <code>style</code>, <code>filter</code>, <code>fe*</code>, <code>animate*</code>, <code>clipPath</code>, <code>mask</code>, <code>pattern</code>, <code>on*</code> 属性, <code>javascript:</code> URI
+        </p>
+      </section>
+
+      <section id="quality-lint">
+        <h2><span class="sec-no">06</span> レイアウト・視覚品質 Lint（非ブロッキング警告）</h2>
+        <p>
+          規約エラーがない SVG に対して、生成品質を高めるための 4 種類の警告を返します（<span class="badge warn">WARNING</span> はエクスポートをブロックしません）。
+        </p>
+        <table>
+          <thead><tr><th>コード</th><th>検出条件</th></tr></thead>
+          <tbody>
+            <tr><td><code>canvas_overflow</code></td><td>図形またはテキスト推定領域が <code>viewBox</code> 外にはみ出している</td></tr>
+            <tr><td><code>small_font_size</code></td><td><code>font-size</code> が 12px 未満</td></tr>
+            <tr><td><code>low_contrast</code></td><td>スライド背景色に対するテキスト色のコントラスト比が 3.0:1 未満</td></tr>
+            <tr><td><code>text_overlap</code></td><td>複数の <code>&lt;text&gt;</code> 推定ボックスが重複している</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="templates">
+        <h2><span class="sec-no">07</span> 同梱 SVG テンプレート（ライブプレビュー）</h2>
+        <p>バイナリ内に同梱され、MCP Resource <code>rust-pptx://templates/{name}</code> から参照できる 4 種の標準テンプレートです。</p>
+        <div class="tpl-tabs" role="tablist" aria-label="SVG テンプレート切替">
+          <button type="button" class="tpl-tab" role="tab" aria-selected="true" data-tpl="01_cover">01_cover</button>
+          <button type="button" class="tpl-tab" role="tab" aria-selected="false" data-tpl="02_section">02_section</button>
+          <button type="button" class="tpl-tab" role="tab" aria-selected="false" data-tpl="03_two_column">03_two_column</button>
+          <button type="button" class="tpl-tab" role="tab" aria-selected="false" data-tpl="04_summary">04_summary</button>
+        </div>
+        <div id="tplStage" class="tpl-stage" aria-live="polite"></div>
+        <div class="tpl-meta">
+          <span id="tplUri">URI: rust-pptx://templates/01_cover</span>
+          <span class="badge ok">VALID · 0 WARNINGS</span>
+        </div>
+      </section>
+
+      <section id="security">
+        <h2><span class="sec-no">08</span> セキュリティ設計</h2>
+        <ul>
+          <li><strong>ループバック限定 + Host / Origin 検証:</strong> Web API と MCP は <code>127.0.0.1</code> / <code>localhost</code> / <code>[::1]</code> 以外の Host・Origin を <code>403 Forbidden</code> で拒否します。</li>
+          <li><strong>ローカルファイル読み取り制限:</strong> <code>usvg</code> の外部ファイル解決を無効化し、DrawingML の <code>&lt;image&gt;</code> も <code>project_dir</code> 境界内（正規化後）のみ許可します。</li>
+          <li><strong>出力パス検証:</strong> エクスポート先は <code>.pptx</code> 拡張子必須・<code>..</code> 禁止・<code>project_dir</code> または一時ディレクトリ内に制限します。</li>
+          <li><strong>DOM サニタイズ:</strong> ローカル Web UI は <code>DOMParser</code> で SVG をサニタイズし、<code>invalid</code> スライドの生 SVG は DOM に挿入しません。</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const TEMPLATES = {
+      "01_cover": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+        <defs><linearGradient id="coverBg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#0B0A09"/><stop offset="100%" stop-color="#1C1917"/></linearGradient></defs>
+        <rect x="0" y="0" width="1280" height="720" fill="#0B0A09"/>
+        <rect x="0" y="0" width="1280" height="720" fill="url(#coverBg)"/>
+        <rect x="80" y="140" width="96" height="6" rx="3" fill="#FF6422"/>
+        <text x="80" y="210" font-family="Noto Sans JP, sans-serif" font-size="18" font-weight="bold" fill="#FF6422">PRESENTATION TITLE // DECK-01</text>
+        <text x="80" y="310" font-family="Noto Sans JP, sans-serif" font-size="56" font-weight="bold" fill="#F5F1EA">プレゼンテーションの主題</text>
+        <text x="80" y="380" font-family="Noto Sans JP, sans-serif" font-size="24" fill="#B8B0A4">ここにサブタイトルや対象読者・目的を簡潔に記述します</text>
+        <line x1="80" y1="540" x2="1200" y2="540" stroke="#2D2926" stroke-width="2"/>
+        <text x="80" y="590" font-family="Noto Sans JP, sans-serif" font-size="18" fill="#B8B0A4">発表者名 / 組織名</text>
+        <text x="1200" y="590" text-anchor="end" font-family="Noto Sans JP, sans-serif" font-size="18" fill="#B8B0A4">2026-12-10</text>
+      </svg>`,
+      "02_section": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+        <rect x="0" y="0" width="1280" height="720" fill="#0B0A09"/>
+        <rect x="0" y="0" width="12" height="720" fill="#FF6422"/>
+        <text x="100" y="250" font-family="Noto Sans JP, sans-serif" font-size="84" font-weight="bold" fill="#FF6422">01</text>
+        <text x="100" y="340" font-family="Noto Sans JP, sans-serif" font-size="48" font-weight="bold" fill="#F5F1EA">セクション見出し</text>
+        <line x1="100" y1="385" x2="540" y2="385" stroke="#2D2926" stroke-width="2"/>
+        <text x="100" y="445" font-family="Noto Sans JP, sans-serif" font-size="22" fill="#B8B0A4">この章で扱うトピックと論点を 1〜2 行で要約します</text>
+      </svg>`,
+      "03_two_column": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+        <rect x="0" y="0" width="1280" height="720" fill="#0B0A09"/>
+        <text x="80" y="88" font-family="Noto Sans JP, sans-serif" font-size="34" font-weight="bold" fill="#F5F1EA">2カラム比較スライド</text>
+        <line x1="80" y1="112" x2="1200" y2="112" stroke="#2D2926" stroke-width="2"/>
+        <rect x="80" y="150" width="535" height="480" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+        <rect x="80" y="150" width="535" height="6" fill="#FF6422"/>
+        <text x="112" y="210" font-family="Noto Sans JP, sans-serif" font-size="24" font-weight="bold" fill="#F5F1EA">左カラム見出し</text>
+        <text x="112" y="270" font-family="Noto Sans JP, sans-serif" font-size="18" fill="#D4CCC2">
+          <tspan x="112" dy="0">• 重要なポイント 1 を簡潔に記述</tspan>
+          <tspan x="112" dy="44">• 重要なポイント 2 を簡潔に記述</tspan>
+          <tspan x="112" dy="44">• 重要なポイント 3 を簡潔に記述</tspan>
+        </text>
+        <rect x="665" y="150" width="535" height="480" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+        <rect x="665" y="150" width="535" height="6" fill="#38BDF8"/>
+        <text x="697" y="210" font-family="Noto Sans JP, sans-serif" font-size="24" font-weight="bold" fill="#F5F1EA">右カラム見出し</text>
+        <text x="697" y="270" font-family="Noto Sans JP, sans-serif" font-size="18" fill="#D4CCC2">
+          <tspan x="697" dy="0">• 比較対象や補足 1 を簡潔に記述</tspan>
+          <tspan x="697" dy="44">• 比較対象や補足 2 を簡潔に記述</tspan>
+          <tspan x="697" dy="44">• 比較対象や補足 3 を簡潔に記述</tspan>
+        </text>
+      </svg>`,
+      "04_summary": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+        <rect x="0" y="0" width="1280" height="720" fill="#0B0A09"/>
+        <text x="80" y="88" font-family="Noto Sans JP, sans-serif" font-size="34" font-weight="bold" fill="#F5F1EA">まとめとネクストステップ</text>
+        <line x1="80" y1="112" x2="1200" y2="112" stroke="#2D2926" stroke-width="2"/>
+        <rect x="80" y="160" width="346" height="440" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+        <text x="112" y="218" font-family="Noto Sans JP, sans-serif" font-size="20" font-weight="bold" fill="#FF6422">ACTION 01</text>
+        <text x="112" y="268" font-family="Noto Sans JP, sans-serif" font-size="22" font-weight="bold" fill="#F5F1EA">最初の一手</text>
+        <text x="112" y="324" font-family="Noto Sans JP, sans-serif" font-size="16" fill="#D4CCC2">具体的な実施項目と担当・期限</text>
+        <rect x="467" y="160" width="346" height="440" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+        <text x="499" y="218" font-family="Noto Sans JP, sans-serif" font-size="20" font-weight="bold" fill="#FF6422">ACTION 02</text>
+        <text x="499" y="268" font-family="Noto Sans JP, sans-serif" font-size="22" font-weight="bold" fill="#F5F1EA">次のステップ</text>
+        <text x="499" y="324" font-family="Noto Sans JP, sans-serif" font-size="16" fill="#D4CCC2">検証方法と合意形成のゴール</text>
+        <rect x="854" y="160" width="346" height="440" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+        <text x="886" y="218" font-family="Noto Sans JP, sans-serif" font-size="20" font-weight="bold" fill="#FF6422">ACTION 03</text>
+        <text x="886" y="268" font-family="Noto Sans JP, sans-serif" font-size="22" font-weight="bold" fill="#F5F1EA">展開・定着</text>
+        <text x="886" y="324" font-family="Noto Sans JP, sans-serif" font-size="16" fill="#D4CCC2">ロールアウト計画と効果測定</text>
+      </svg>`
+    };
+
+    const stage = document.getElementById("tplStage");
+    const uriLabel = document.getElementById("tplUri");
+    function showTemplate(name) {
+      stage.innerHTML = TEMPLATES[name] || "";
+      uriLabel.textContent = `URI: rust-pptx://templates/${name}`;
+      document.querySelectorAll(".tpl-tab").forEach((btn) => {
+        btn.setAttribute("aria-selected", String(btn.dataset.tpl === name));
+      });
+    }
+    document.querySelectorAll(".tpl-tab").forEach((btn) => {
+      btn.addEventListener("click", () => showTemplate(btn.dataset.tpl));
+    });
+    showTemplate("01_cover");
+
+    document.querySelectorAll("pre").forEach((pre) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "copy-btn";
+      btn.textContent = "COPY";
+      btn.addEventListener("click", async () => {
+        const text = pre.querySelector("code")?.textContent || "";
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.textContent = "COPIED";
+          setTimeout(() => (btn.textContent = "COPY"), 1500);
+        } catch {}
+      });
+      pre.appendChild(btn);
+    });
+  </script>
+</body>
+</html>
