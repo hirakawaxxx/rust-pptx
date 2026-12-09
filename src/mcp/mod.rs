@@ -1,6 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::Result;
 use axum::{Router, routing::get};
@@ -708,6 +710,14 @@ pub async fn serve_http(port: u16, db_path: Option<&Path>) -> Result<()> {
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
 
+    let pid_path = pid_file_path(db_path);
+    if let Some(ref p) = pid_path {
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(p, format!("{}\n", std::process::id()));
+    }
+
     let config = default_streamable_http_config();
     let cancellation_token = config.cancellation_token.clone();
     let app = build_router(state, config);
@@ -718,14 +728,105 @@ pub async fn serve_http(port: u16, db_path: Option<&Path>) -> Result<()> {
         "starting rust-pptx Streamable HTTP MCP server and local Web UI"
     );
 
-    axum::serve(listener, app)
+    let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             cancellation_token.cancel();
         })
-        .await?;
+        .await;
 
+    if let Some(p) = pid_path {
+        let _ = std::fs::remove_file(p);
+    }
+
+    result?;
     Ok(())
+}
+
+/// Starts the MCP server over stdio, optionally auto-spawning a single background
+/// `serve` process for the local Web UI if nothing is listening on `127.0.0.1:<web_port>`.
+pub async fn serve_stdio(db_path: Option<&Path>, web_port: Option<u16>) -> Result<()> {
+    if let Some(port) = web_port {
+        ensure_web_daemon_running(port, db_path).await;
+    }
+
+    let store = Store::open_or_default(db_path)?;
+    let fontdb = load_system_fontdb();
+    let state = Arc::new(AppState::new(store, fontdb));
+
+    let running = rmcp::serve_server(RustPptxServer::new(state), rmcp::transport::io::stdio())
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to start stdio MCP server: {err}"))?;
+    let _ = running.waiting().await;
+    Ok(())
+}
+
+/// Stops a previously started background `serve` daemon using its PID file.
+pub fn stop_web_daemon(db_path: Option<&Path>) -> Result<bool> {
+    let Some(pid_path) = pid_file_path(db_path) else {
+        return Ok(false);
+    };
+    let Ok(raw) = std::fs::read_to_string(&pid_path) else {
+        return Ok(false);
+    };
+    let pid = raw.trim();
+    if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
+        let _ = std::fs::remove_file(&pid_path);
+        return Ok(false);
+    }
+
+    // shortcut: uses POSIX `kill` CLI to avoid adding a platform-specific signal crate
+    let status = ProcessCommand::new("kill")
+        .args(["-TERM", pid])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = std::fs::remove_file(&pid_path);
+    Ok(status.is_ok_and(|s| s.success()))
+}
+
+async fn ensure_web_daemon_running(port: u16, db_path: Option<&Path>) {
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    if tokio::time::timeout(
+        Duration::from_millis(150),
+        tokio::net::TcpStream::connect(addr),
+    )
+    .await
+    .is_ok_and(|r| r.is_ok())
+    {
+        return;
+    }
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut cmd = ProcessCommand::new(exe);
+    if let Some(db) = db_path {
+        cmd.arg("--db").arg(db);
+    }
+    cmd.arg("serve")
+        .arg("--port")
+        .arg(port.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    if let Err(err) = cmd.spawn() {
+        tracing::warn!(%err, port, "failed to auto-start background Web UI server");
+    } else {
+        tracing::info!(
+            ui = %format!("http://127.0.0.1:{port}/"),
+            "auto-started single background Web UI server"
+        );
+    }
+}
+
+fn pid_file_path(db_path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(db) = db_path {
+        return Some(db.with_file_name("serve.pid"));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".rust-pptx").join("serve.pid"))
 }
 
 async fn shutdown_signal() {
@@ -1178,5 +1279,85 @@ mod tests {
                 .verify(text.as_bytes())
                 .expect("SHA-256 digest and byte size must match manifest");
         }
+    }
+
+    #[tokio::test]
+    async fn stdio_transport_handles_initialize_and_skills_list() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let state = Arc::new(AppState::in_memory_for_tests().expect("in-memory state"));
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let running = rmcp::serve_server(RustPptxServer::new(state), server_io)
+                .await
+                .expect("serve stdio");
+            let _ = running.waiting().await;
+        });
+
+        let (reader, mut writer) = tokio::io::split(client_io);
+        let mut lines = BufReader::new(reader).lines();
+
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "stdio-test", "version": "0.1.0" }
+            }
+        });
+        writer
+            .write_all(format!("{init_req}\n").as_bytes())
+            .await
+            .expect("write init");
+        writer.flush().await.expect("flush init");
+
+        let init_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("init timeout")
+            .expect("read init")
+            .expect("line");
+        let init_json: serde_json::Value = serde_json::from_str(&init_line).expect("parse init");
+        assert!(
+            init_json["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
+                .is_object(),
+            "stdio initialize must advertise skills extension: {init_json}"
+        );
+
+        let notif = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        writer
+            .write_all(format!("{notif}\n").as_bytes())
+            .await
+            .expect("write notif");
+
+        let skills_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "skills/list",
+            "params": {}
+        });
+        writer
+            .write_all(format!("{skills_req}\n").as_bytes())
+            .await
+            .expect("write skills/list");
+        writer.flush().await.expect("flush skills/list");
+
+        let skills_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("skills timeout")
+            .expect("read skills")
+            .expect("line");
+        let skills_json: serde_json::Value =
+            serde_json::from_str(&skills_line).expect("parse skills");
+        assert_eq!(
+            skills_json["result"]["skills"][0]["uri"],
+            assets::DECK_SKILL_URI
+        );
+
+        drop(writer);
+        drop(lines);
+        server_task.abort();
     }
 }

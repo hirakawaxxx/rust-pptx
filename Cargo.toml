@@ -12,7 +12,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
 quick-xml = "0.42"
 resvg = "0.50"
-rmcp = { version = "3", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+rmcp = { version = "3", features = ["server", "macros", "schemars", "transport-io", "transport-streamable-http-server"] }
 roxmltree = "0.21"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

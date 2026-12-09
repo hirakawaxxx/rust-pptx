@@ -33,6 +33,17 @@ pub enum Command {
         #[arg(long, default_value_t = 3000)]
         port: u16,
     },
+    /// Start the MCP server over stdio (auto-starts one background Web UI server unless --no-web)
+    Stdio {
+        /// Port for the shared background Web UI server
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+        /// Do not auto-start the background Web UI server
+        #[arg(long)]
+        no_web: bool,
+    },
+    /// Stop the background Web UI / HTTP MCP server started via PID file
+    Stop,
     /// Build a PPTX file from local SVGs or a stored project
     Build {
         /// Output path for the generated PPTX file
@@ -95,6 +106,18 @@ pub async fn run(cli: Cli) -> Result<()> {
     let db_override = cli.db.as_deref();
     match cli.command {
         Command::Serve { port } => crate::mcp::serve_http(port, db_override).await,
+        Command::Stdio { port, no_web } => {
+            let web_port = (!no_web).then_some(port);
+            crate::mcp::serve_stdio(db_override, web_port).await
+        }
+        Command::Stop => {
+            if crate::mcp::stop_web_daemon(db_override)? {
+                println!("Stopped background rust-pptx server");
+            } else {
+                println!("No running background rust-pptx server found");
+            }
+            Ok(())
+        }
         Command::Build {
             output,
             input,
