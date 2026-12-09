@@ -1,8 +1,12 @@
+use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::io::Cursor;
+use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use roxmltree::{Document, Node};
@@ -16,6 +20,40 @@ use super::{
 
 /// Default pixels-to-EMU scale at 96 DPI (1px = 9,525 EMU).
 pub const EMU_PER_PX: f64 = 9_525.0;
+
+/// Image binary extracted from an SVG `<image>` element to embed under `ppt/media/`.
+#[derive(Debug, Clone)]
+pub struct EmbeddedImage {
+    pub rel_id: String,
+    pub media_name: String,
+    pub extension: &'static str,
+    pub content_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// Output of converting a single SVG slide into PresentationML XML plus embedded media.
+#[derive(Debug, Clone)]
+pub struct ConvertedSlide {
+    pub xml: Vec<u8>,
+    pub images: Vec<EmbeddedImage>,
+}
+
+#[derive(Debug, Clone)]
+struct GradientStop {
+    offset: f64,
+    color: Rgba,
+}
+
+#[derive(Debug, Clone)]
+enum GradientDef {
+    Linear {
+        angle_60000th_deg: i64,
+        stops: Vec<GradientStop>,
+    },
+    Radial {
+        stops: Vec<GradientStop>,
+    },
+}
 
 #[derive(Debug, Clone, Copy)]
 struct ViewBox {
@@ -134,10 +172,11 @@ impl Rgba {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Paint {
     None,
     Solid(Rgba),
+    Gradient(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,9 +227,10 @@ impl Default for StyleState {
 
 impl StyleState {
     fn effective_fill(&self) -> Option<Rgba> {
-        match self.fill {
-            Paint::None => None,
-            Paint::Solid(mut color) => {
+        match &self.fill {
+            Paint::None | Paint::Gradient(_) => None,
+            Paint::Solid(color) => {
+                let mut color = *color;
                 color.a = (color.a * self.fill_opacity * self.opacity).clamp(0.0, 1.0);
                 if color.a <= 0.0 { None } else { Some(color) }
             }
@@ -201,9 +241,10 @@ impl StyleState {
         if self.stroke_width <= 0.0 {
             return None;
         }
-        match self.stroke {
-            Paint::None => None,
-            Paint::Solid(mut color) => {
+        match &self.stroke {
+            Paint::None | Paint::Gradient(_) => None,
+            Paint::Solid(color) => {
+                let mut color = *color;
                 color.a = (color.a * self.stroke_opacity * self.opacity).clamp(0.0, 1.0);
                 if color.a <= 0.0 {
                     None
@@ -328,10 +369,18 @@ struct SlideBuilder {
     writer: Writer<Cursor<Vec<u8>>>,
     view_box: ViewBox,
     next_shape_id: u32,
+    slide_index: usize,
+    gradients: HashMap<String, GradientDef>,
+    images: Vec<EmbeddedImage>,
 }
 
 /// Converts a validated SVG slide document into PresentationML (`ppt/slides/slideN.xml`) bytes.
 pub fn svg_to_slide_xml(svg: &str) -> Result<Vec<u8>> {
+    Ok(svg_to_slide(svg, 1)?.xml)
+}
+
+/// Converts a validated SVG slide document into PresentationML XML and embedded media assets.
+pub fn svg_to_slide(svg: &str, slide_index: usize) -> Result<ConvertedSlide> {
     let doc = Document::parse(svg).context("failed to parse SVG XML")?;
     let root = doc.root_element();
     if root.tag_name().name() != "svg" {
@@ -342,6 +391,7 @@ pub fn svg_to_slide_xml(svg: &str) -> Result<Vec<u8>> {
     }
 
     let view_box = parse_root_viewbox(root);
+    let gradients = collect_gradients(root);
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer.write_event(Event::Decl(BytesDecl::new(
         "1.0",
@@ -388,6 +438,9 @@ pub fn svg_to_slide_xml(svg: &str) -> Result<Vec<u8>> {
         writer,
         view_box,
         next_shape_id: 2,
+        slide_index,
+        gradients,
+        images: Vec::new(),
     };
 
     let root_style = StyleState::default().apply_node(root);
@@ -396,7 +449,9 @@ pub fn svg_to_slide_xml(svg: &str) -> Result<Vec<u8>> {
         builder.emit_node(child, &root_style, root_transform)?;
     }
 
-    let mut writer = builder.writer;
+    let SlideBuilder {
+        mut writer, images, ..
+    } = builder;
     writer.write_event(Event::End(BytesEnd::new("p:spTree")))?;
     writer.write_event(Event::End(BytesEnd::new("p:cSld")))?;
 
@@ -405,7 +460,10 @@ pub fn svg_to_slide_xml(svg: &str) -> Result<Vec<u8>> {
     writer.write_event(Event::End(BytesEnd::new("p:clrMapOvr")))?;
 
     writer.write_event(Event::End(BytesEnd::new("p:sld")))?;
-    Ok(writer.into_inner().into_inner())
+    Ok(ConvertedSlide {
+        xml: writer.into_inner().into_inner(),
+        images,
+    })
 }
 
 impl SlideBuilder {
@@ -446,6 +504,7 @@ impl SlideBuilder {
             "polyline" => self.emit_poly(node, &style, transform, false)?,
             "path" => self.emit_path(node, &style, transform)?,
             "text" => self.emit_text(node, &style, transform)?,
+            "image" => self.emit_image(node, transform)?,
             _ => {}
         }
 
@@ -864,6 +923,107 @@ impl SlideBuilder {
         Ok(())
     }
 
+    fn emit_image(&mut self, node: Node<'_, '_>, transform: Affine2D) -> Result<()> {
+        let Some(href) = node
+            .attributes()
+            .find(|a| a.name() == "href")
+            .map(|a| a.value().trim())
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(());
+        };
+
+        let x = attr_f64(node, "x").unwrap_or(0.0);
+        let y = attr_f64(node, "y").unwrap_or(0.0);
+        let w = attr_f64(node, "width").unwrap_or(0.0);
+        let h = attr_f64(node, "height").unwrap_or(0.0);
+        if w <= 0.0 || h <= 0.0 {
+            return Ok(());
+        }
+
+        let (bytes, extension, content_type) = decode_image_source(href)?;
+        let img_idx = self.images.len() + 1;
+        let rel_id = format!("rId{}", 10 + img_idx);
+        let media_name = format!("slide{}_img{img_idx}.{extension}", self.slide_index);
+        self.images.push(EmbeddedImage {
+            rel_id: rel_id.clone(),
+            media_name,
+            extension,
+            content_type,
+            bytes,
+        });
+
+        let (x0, y0) = transform.apply(x, y);
+        let (x1, y1) = transform.apply(x + w, y + h);
+        let min_x = x0.min(x1);
+        let min_y = y0.min(y1);
+        let width = (x1 - x0).abs();
+        let height = (y1 - y0).abs();
+
+        let shape_id = self.alloc_id().to_string();
+        let name = node.attribute("id").unwrap_or("Image");
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:pic")))?;
+
+        // p:nvPicPr
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:nvPicPr")))?;
+        let mut c_nv_pr = BytesStart::new("p:cNvPr");
+        c_nv_pr.push_attribute(("id", shape_id.as_str()));
+        c_nv_pr.push_attribute(("name", name));
+        self.writer.write_event(Event::Empty(c_nv_pr))?;
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:cNvPicPr")))?;
+        let mut pic_locks = BytesStart::new("a:picLocks");
+        pic_locks.push_attribute(("noChangeAspect", "1"));
+        self.writer.write_event(Event::Empty(pic_locks))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:cNvPicPr")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("p:nvPr")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:nvPicPr")))?;
+
+        // p:blipFill
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:blipFill")))?;
+        let mut blip = BytesStart::new("a:blip");
+        blip.push_attribute(("r:embed", rel_id.as_str()));
+        self.writer.write_event(Event::Empty(blip))?;
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:stretch")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:fillRect")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:stretch")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:blipFill")))?;
+
+        // p:spPr
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:spPr")))?;
+        self.write_xfrm(
+            self.view_box.to_emu_x(min_x),
+            self.view_box.to_emu_y(min_y),
+            self.view_box.to_emu_w(width),
+            self.view_box.to_emu_h(height),
+        )?;
+        let mut prst = BytesStart::new("a:prstGeom");
+        prst.push_attribute(("prst", "rect"));
+        self.writer.write_event(Event::Start(prst))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:avLst")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:prstGeom")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:spPr")))?;
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:pic")))?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn write_preset_shape(
         &mut self,
@@ -1076,7 +1236,11 @@ impl SlideBuilder {
     }
 
     fn write_fill_and_stroke(&mut self, style: &StyleState, stroke_scale: f64) -> Result<()> {
-        if let Some(fill) = style.effective_fill() {
+        if let Paint::Gradient(ref grad_id) = style.fill
+            && let Some(grad) = self.gradients.get(grad_id).cloned()
+        {
+            self.write_gradient_fill(&grad, style.fill_opacity * style.opacity)?;
+        } else if let Some(fill) = style.effective_fill() {
             self.write_solid_fill(fill)?;
         } else {
             self.writer
@@ -1152,6 +1316,82 @@ impl SlideBuilder {
             .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
         Ok(())
     }
+
+    fn write_gradient_fill(&mut self, grad: &GradientDef, opacity_mul: f64) -> Result<()> {
+        let stops = match grad {
+            GradientDef::Linear { stops, .. } | GradientDef::Radial { stops } => stops,
+        };
+        if stops.is_empty() {
+            self.writer
+                .write_event(Event::Empty(BytesStart::new("a:noFill")))?;
+            return Ok(());
+        }
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:gradFill")))?;
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:gsLst")))?;
+
+        for stop in stops {
+            let pos = (stop.offset.clamp(0.0, 1.0) * 100_000.0).round() as i64;
+            let pos_str = pos.to_string();
+            let mut gs = BytesStart::new("a:gs");
+            gs.push_attribute(("pos", pos_str.as_str()));
+            self.writer.write_event(Event::Start(gs))?;
+
+            let mut color = stop.color;
+            color.a = (color.a * opacity_mul).clamp(0.0, 1.0);
+            let hex = color.hex_rgb();
+            let mut srgb = BytesStart::new("a:srgbClr");
+            srgb.push_attribute(("val", hex.as_str()));
+            if color.a < 0.999 {
+                self.writer.write_event(Event::Start(srgb))?;
+                let alpha_val = ((color.a * 100_000.0).round() as i64).clamp(0, 100_000);
+                let alpha_str = alpha_val.to_string();
+                let mut alpha = BytesStart::new("a:alpha");
+                alpha.push_attribute(("val", alpha_str.as_str()));
+                self.writer.write_event(Event::Empty(alpha))?;
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:srgbClr")))?;
+            } else {
+                self.writer.write_event(Event::Empty(srgb))?;
+            }
+
+            self.writer.write_event(Event::End(BytesEnd::new("a:gs")))?;
+        }
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:gsLst")))?;
+
+        match grad {
+            GradientDef::Linear {
+                angle_60000th_deg, ..
+            } => {
+                let ang_str = angle_60000th_deg.to_string();
+                let mut lin = BytesStart::new("a:lin");
+                lin.push_attribute(("ang", ang_str.as_str()));
+                lin.push_attribute(("scaled", "1"));
+                self.writer.write_event(Event::Empty(lin))?;
+            }
+            GradientDef::Radial { .. } => {
+                let mut path = BytesStart::new("a:path");
+                path.push_attribute(("path", "circle"));
+                self.writer.write_event(Event::Start(path))?;
+                let mut rect = BytesStart::new("a:fillToRect");
+                rect.push_attribute(("l", "50000"));
+                rect.push_attribute(("t", "50000"));
+                rect.push_attribute(("r", "50000"));
+                rect.push_attribute(("b", "50000"));
+                self.writer.write_event(Event::Empty(rect))?;
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:path")))?;
+            }
+        }
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:gradFill")))?;
+        Ok(())
+    }
 }
 
 fn parse_root_viewbox(root: Node<'_, '_>) -> ViewBox {
@@ -1209,8 +1449,15 @@ fn parse_paint(raw: &str) -> Option<Paint> {
     if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("transparent") {
         return Some(Paint::None);
     }
-    if trimmed.starts_with("url(") {
-        // Gradients will be handled in TSK-202; keep current paint unchanged for now.
+    if let Some(rest) = trimmed.strip_prefix("url(")
+        && let Some(inner) = rest.strip_suffix(')')
+    {
+        let cleaned = inner.trim().trim_matches(|c| c == '\'' || c == '"');
+        if let Some(id) = cleaned.strip_prefix('#')
+            && !id.is_empty()
+        {
+            return Some(Paint::Gradient(id.to_string()));
+        }
         return None;
     }
     let color = Color::from_str(trimmed).ok()?;
@@ -1579,9 +1826,195 @@ fn path_bounds(cmds: &[PathCmd]) -> Option<(f64, f64, f64, f64)> {
     }
 }
 
+fn collect_gradients(root: Node<'_, '_>) -> HashMap<String, GradientDef> {
+    let mut map = HashMap::new();
+
+    for node in root.descendants().filter(|n| n.is_element()) {
+        let tag = node.tag_name().name();
+        if tag != "linearGradient" && tag != "radialGradient" {
+            continue;
+        }
+        let Some(id) = node.attribute("id").filter(|s| !s.is_empty()) else {
+            continue;
+        };
+
+        let stops = parse_gradient_stops(node);
+        if stops.is_empty() {
+            continue;
+        }
+
+        if tag == "linearGradient" {
+            let x1 = parse_percent_or_unit(node.attribute("x1").unwrap_or("0%")).unwrap_or(0.0);
+            let y1 = parse_percent_or_unit(node.attribute("y1").unwrap_or("0%")).unwrap_or(0.0);
+            let x2 = parse_percent_or_unit(node.attribute("x2").unwrap_or("100%")).unwrap_or(1.0);
+            let y2 = parse_percent_or_unit(node.attribute("y2").unwrap_or("0%")).unwrap_or(0.0);
+            let mut deg = (y2 - y1).atan2(x2 - x1).to_degrees();
+            if deg < 0.0 {
+                deg += 360.0;
+            }
+            let angle_60000th_deg = ((deg * 60_000.0).round() as i64).rem_euclid(21_600_000);
+            map.insert(
+                id.to_string(),
+                GradientDef::Linear {
+                    angle_60000th_deg,
+                    stops,
+                },
+            );
+        } else {
+            map.insert(id.to_string(), GradientDef::Radial { stops });
+        }
+    }
+
+    map
+}
+
+fn parse_gradient_stops(grad_node: Node<'_, '_>) -> Vec<GradientStop> {
+    let mut stops = Vec::new();
+    for stop in grad_node
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "stop")
+    {
+        let offset = stop
+            .attribute("offset")
+            .and_then(parse_percent_or_unit)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+
+        let mut stop_color_raw = stop.attribute("stop-color").map(str::to_string);
+        let mut stop_opacity = stop
+            .attribute("stop-opacity")
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .unwrap_or(1.0);
+
+        if let Some(style_attr) = stop.attribute("style") {
+            for decl in style_attr.split(';') {
+                if let Some((k, v)) = decl.split_once(':') {
+                    match k.trim() {
+                        "stop-color" => stop_color_raw = Some(v.trim().to_string()),
+                        "stop-opacity" => {
+                            if let Ok(op) = v.trim().parse::<f64>() {
+                                stop_opacity = op;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let Some(color_str) = stop_color_raw else {
+            continue;
+        };
+        let Ok(parsed) = Color::from_str(color_str.trim()) else {
+            continue;
+        };
+        let color = Rgba {
+            r: parsed.red,
+            g: parsed.green,
+            b: parsed.blue,
+            a: (f64::from(parsed.alpha) / 255.0 * stop_opacity).clamp(0.0, 1.0),
+        };
+        stops.push(GradientStop { offset, color });
+    }
+    stops
+}
+
+fn parse_percent_or_unit(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if let Some(pct) = trimmed.strip_suffix('%') {
+        pct.trim().parse::<f64>().ok().map(|v| v / 100.0)
+    } else {
+        trimmed.parse::<f64>().ok()
+    }
+}
+
+fn decode_image_source(href: &str) -> Result<(Vec<u8>, &'static str, &'static str)> {
+    if let Some(rest) = href.strip_prefix("data:") {
+        let Some((meta, payload)) = rest.split_once(',') else {
+            bail!("invalid data URI in <image>");
+        };
+        let meta_lower = meta.to_ascii_lowercase();
+        if !meta_lower.contains(";base64") {
+            bail!("only base64-encoded data URIs are supported in <image>");
+        }
+        let (ext, mime) = if meta_lower.starts_with("image/png") {
+            ("png", "image/png")
+        } else if meta_lower.starts_with("image/jpeg") || meta_lower.starts_with("image/jpg") {
+            ("jpeg", "image/jpeg")
+        } else if meta_lower.starts_with("image/gif") {
+            ("gif", "image/gif")
+        } else {
+            bail!("unsupported image MIME type in data URI: {meta}");
+        };
+
+        let cleaned: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = BASE64_STANDARD
+            .decode(cleaned)
+            .context("failed to decode base64 image data")?;
+        return Ok((bytes, ext, mime));
+    }
+
+    let path_str = href.strip_prefix("file://").unwrap_or(href);
+    let path = Path::new(path_str);
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("failed to read image file: {}", path.display()))?;
+    let ext_lower = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let (ext, mime) = match ext_lower.as_deref() {
+        Some("png") => ("png", "image/png"),
+        Some("jpg") | Some("jpeg") => ("jpeg", "image/jpeg"),
+        Some("gif") => ("gif", "image/gif"),
+        other => bail!("unsupported image file extension: {other:?}"),
+    };
+    Ok((bytes, ext, mime))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converts_gradients_and_embedded_data_uri_image() {
+        // 1x1 red PNG
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        let svg = format!(
+            r##"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <defs>
+                <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#1E3A8A"/>
+                  <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.75"/>
+                </linearGradient>
+                <radialGradient id="glow">
+                  <stop offset="0%" stop-color="#FDE047"/>
+                  <stop offset="100%" stop-color="#F97316"/>
+                </radialGradient>
+              </defs>
+              <rect x="0" y="0" width="1280" height="720" fill="url(#bgGrad)"/>
+              <circle cx="960" cy="360" r="140" fill="url(#glow)"/>
+              <image id="logo" x="100" y="100" width="200" height="200" href="data:image/png;base64,{TINY_PNG_B64}"/>
+            </svg>
+            "##
+        );
+
+        let converted = svg_to_slide(&svg, 1).expect("convert slide");
+        let xml = String::from_utf8(converted.xml).expect("utf-8 xml");
+
+        assert!(xml.contains("<a:gradFill>"));
+        assert!(xml.contains(r#"<a:lin ang="2700000" scaled="1"/>"#));
+        assert!(xml.contains(r#"<a:path path="circle">"#));
+        assert!(xml.contains(r#"val="1E3A8A""#));
+        assert!(xml.contains(r#"val="75000""#));
+        assert!(xml.contains("<p:pic>"));
+        assert!(xml.contains(r#"r:embed="rId11""#));
+
+        assert_eq!(converted.images.len(), 1);
+        assert_eq!(converted.images[0].rel_id, "rId11");
+        assert_eq!(converted.images[0].media_name, "slide1_img1.png");
+        assert!(converted.images[0].bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
 
     #[test]
     fn converts_basic_shapes_path_and_text_to_drawingml() {
