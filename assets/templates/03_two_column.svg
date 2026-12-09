@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+  <rect x="0" y="0" width="1280" height="720" fill="#0B0A09"/>
+  <text x="80" y="88" font-family="Noto Sans JP, sans-serif" font-size="34" font-weight="bold" fill="#F5F1EA">2カラム比較スライド</text>
+  <line x1="80" y1="112" x2="1200" y2="112" stroke="#2D2926" stroke-width="2"/>
+  <rect x="80" y="150" width="535" height="480" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+  <rect x="80" y="150" width="535" height="6" fill="#FF6422"/>
+  <text x="112" y="210" font-family="Noto Sans JP, sans-serif" font-size="24" font-weight="bold" fill="#F5F1EA">左カラム見出し</text>
+  <text x="112" y="270" font-family="Noto Sans JP, sans-serif" font-size="18" fill="#D4CCC2">
+    <tspan x="112" dy="0">• 重要なポイント 1 を簡潔に記述</tspan>
+    <tspan x="112" dy="44">• 重要なポイント 2 を簡潔に記述</tspan>
+    <tspan x="112" dy="44">• 重要なポイント 3 を簡潔に記述</tspan>
+  </text>
+  <rect x="665" y="150" width="535" height="480" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+  <rect x="665" y="150" width="535" height="6" fill="#38BDF8"/>
+  <text x="697" y="210" font-family="Noto Sans JP, sans-serif" font-size="24" font-weight="bold" fill="#F5F1EA">右カラム見出し</text>
+  <text x="697" y="270" font-family="Noto Sans JP, sans-serif" font-size="18" fill="#D4CCC2">
+    <tspan x="697" dy="0">• 比較対象や補足 1 を簡潔に記述</tspan>
+    <tspan x="697" dy="44">• 比較対象や補足 2 を簡潔に記述</tspan>
+    <tspan x="697" dy="44">• 比較対象や補足 3 を簡潔に記述</tspan>
+  </text>
+</svg>

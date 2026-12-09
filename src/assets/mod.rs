@@ -40,9 +40,52 @@ pub fn get_prompt(name: &str) -> Option<&'static PromptAsset> {
     PROMPTS.iter().find(|p| p.name == name)
 }
 
+/// Metadata and SVG content for a bundled slide layout template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemplateAsset {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub content: &'static str,
+}
+
+const TEMPLATES: &[TemplateAsset] = &[
+    TemplateAsset {
+        name: "01_cover",
+        description: "16:9 cover slide with title, subtitle, accent bar, and presenter footer.",
+        content: include_str!("../../assets/templates/01_cover.svg"),
+    },
+    TemplateAsset {
+        name: "02_section",
+        description: "16:9 section divider slide with large chapter number and summary line.",
+        content: include_str!("../../assets/templates/02_section.svg"),
+    },
+    TemplateAsset {
+        name: "03_two_column",
+        description: "16:9 two-column comparison slide with header and dual accent cards.",
+        content: include_str!("../../assets/templates/03_two_column.svg"),
+    },
+    TemplateAsset {
+        name: "04_summary",
+        description: "16:9 summary / next-steps slide with three action cards.",
+        content: include_str!("../../assets/templates/04_summary.svg"),
+    },
+];
+
+/// Lists all bundled SVG slide templates.
+pub fn list_templates() -> &'static [TemplateAsset] {
+    TEMPLATES
+}
+
+/// Looks up a bundled SVG slide template by name (with or without `.svg` suffix).
+pub fn get_template(name: &str) -> Option<&'static TemplateAsset> {
+    let key = name.strip_suffix(".svg").unwrap_or(name);
+    TEMPLATES.iter().find(|t| t.name == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::svg::validate_svg;
 
     #[test]
     fn embedded_assets_are_non_empty_and_discoverable() {
@@ -61,5 +104,26 @@ mod tests {
             EXECUTOR_PROMPT
         );
         assert!(get_prompt("unknown").is_none());
+
+        let templates = list_templates();
+        assert_eq!(templates.len(), 4);
+        for tpl in templates {
+            assert_eq!(
+                get_template(tpl.name).expect("template by name").content,
+                tpl.content
+            );
+            let report = validate_svg(tpl.content);
+            assert!(
+                report.valid,
+                "template {} failed validation: {:?}",
+                tpl.name, report.errors
+            );
+            assert!(
+                report.warnings.is_empty(),
+                "template {} emitted lint warnings: {:?}",
+                tpl.name,
+                report.warnings
+            );
+        }
     }
 }

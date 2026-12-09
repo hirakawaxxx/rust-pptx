@@ -219,20 +219,20 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                         }
                     }
 
-                    let content: String = node
-                        .descendants()
-                        .filter(|n| n.is_text())
-                        .filter_map(|n| n.text())
-                        .collect();
-                    let trimmed = content.trim();
-                    if !trimmed.is_empty() && !has_ancestor_transform(node) {
+                    let lines = collect_text_lines(node);
+                    let first_line = lines.first().map(String::as_str).unwrap_or("");
+                    if !lines.is_empty() && !has_ancestor_transform(node) {
                         let x = attr_num(node, "x").unwrap_or(0.0);
                         let y = attr_num(node, "y").unwrap_or(0.0);
                         // shortcut: axis-aligned estimated text box; upgrade to font glyph metrics if false positives appear
-                        let est_w: f64 = trimmed
-                            .chars()
-                            .map(|c| if c.is_ascii() { fs * 0.6 } else { fs * 1.0 })
-                            .sum();
+                        let est_w: f64 = lines
+                            .iter()
+                            .map(|line| {
+                                line.chars()
+                                    .map(|c| if c.is_ascii() { fs * 0.6 } else { fs * 1.0 })
+                                    .sum::<f64>()
+                            })
+                            .fold(0.0_f64, f64::max);
                         let left = match node.attribute("text-anchor") {
                             Some("middle") => x - est_w * 0.5,
                             Some("end") => x - est_w,
@@ -240,14 +240,14 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                         };
                         let top = y - fs * 0.85;
                         let right = left + est_w;
-                        let bottom = top + fs * 1.2;
+                        let bottom = top + (lines.len() as f64) * fs * 1.25;
 
                         if is_out_of_viewbox(left, top, right, bottom, vb) {
                             warnings.push(ValidationError {
                                 code: "canvas_overflow".to_string(),
                                 message: format!(
                                     "<text> '{}' may extend outside viewBox",
-                                    trimmed.chars().take(24).collect::<String>()
+                                    first_line.chars().take(24).collect::<String>()
                                 ),
                                 element: Some("text".to_string()),
                             });
@@ -261,7 +261,7 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                                     code: "text_overlap".to_string(),
                                     message: format!(
                                         "<text> '{}' overlaps with '{}'",
-                                        trimmed.chars().take(16).collect::<String>(),
+                                        first_line.chars().take(16).collect::<String>(),
                                         other
                                     ),
                                     element: Some("text".to_string()),
@@ -274,7 +274,7 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                             top,
                             right,
                             bottom,
-                            trimmed.chars().take(16).collect(),
+                            first_line.chars().take(16).collect(),
                         ));
                     }
                 }
@@ -284,6 +284,39 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
     }
 
     warnings
+}
+
+fn collect_text_lines(node: roxmltree::Node<'_, '_>) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for child in node.children() {
+        if child.is_text() {
+            let t = child.text().unwrap_or("").trim();
+            if !t.is_empty() {
+                current.push_str(t);
+            }
+        } else if child.is_element() && child.tag_name().name() == "tspan" {
+            let starts_new = !current.is_empty()
+                && (attr_num(child, "dy").is_some_and(|dy| dy > 0.0)
+                    || attr_num(child, "y").is_some());
+            if starts_new {
+                lines.push(std::mem::take(&mut current));
+            }
+            let t: String = child
+                .descendants()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            let t = t.trim();
+            if !t.is_empty() {
+                current.push_str(t);
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 fn attr_num(node: roxmltree::Node<'_, '_>, name: &str) -> Option<f64> {

@@ -41,6 +41,7 @@ use crate::svg::{
 const ALLOWED_LOCAL_ORIGINS: [&str; 2] = ["http://127.0.0.1:*", "http://localhost:*"];
 pub const RESOURCE_SVG_CONTRACT_URI: &str = "rust-pptx://docs/svg-contract";
 pub const RESOURCE_PROJECT_STATUS_TEMPLATE: &str = "rust-pptx://projects/{project_id}/status";
+pub const RESOURCE_TEMPLATE_URI_TEMPLATE: &str = "rust-pptx://templates/{name}";
 
 /// Shared application state held across concurrent MCP sessions.
 pub struct AppState {
@@ -514,11 +515,21 @@ impl ServerHandler for RustPptxServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
+        let mut items = Vec::with_capacity(1 + assets::list_templates().len());
         let mut resource = Resource::new(RESOURCE_SVG_CONTRACT_URI, "svg_contract");
         resource.description =
             Some("MVP ppt-master / rust-pptx SVG contract specification".to_string());
         resource.mime_type = Some("text/markdown".to_string());
-        Ok(ListResourcesResult::with_all_items(vec![resource]))
+        items.push(resource);
+
+        for tpl in assets::list_templates() {
+            let mut r = Resource::new(format!("rust-pptx://templates/{}", tpl.name), tpl.name);
+            r.description = Some(tpl.description.to_string());
+            r.mime_type = Some("image/svg+xml".to_string());
+            items.push(r);
+        }
+
+        Ok(ListResourcesResult::with_all_items(items))
     }
 
     async fn list_resource_templates(
@@ -526,12 +537,19 @@ impl ServerHandler for RustPptxServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
-        let mut template =
+        let mut status_tpl =
             ResourceTemplate::new(RESOURCE_PROJECT_STATUS_TEMPLATE, "project_status");
-        template.description =
+        status_tpl.description =
             Some("Current slides and validation statuses for a stored project".to_string());
-        template.mime_type = Some("application/json".to_string());
-        Ok(ListResourceTemplatesResult::with_all_items(vec![template]))
+        status_tpl.mime_type = Some("application/json".to_string());
+
+        let mut svg_tpl = ResourceTemplate::new(RESOURCE_TEMPLATE_URI_TEMPLATE, "slide_template");
+        svg_tpl.description = Some("Bundled MVP-compliant 16:9 SVG slide template".to_string());
+        svg_tpl.mime_type = Some("image/svg+xml".to_string());
+
+        Ok(ListResourceTemplatesResult::with_all_items(vec![
+            status_tpl, svg_tpl,
+        ]))
     }
 
     async fn read_resource(
@@ -546,6 +564,18 @@ impl ServerHandler for RustPptxServer {
                 uri: request.uri,
                 mime_type: Some("text/markdown".to_string()),
                 text: assets::SVG_CONTRACT.to_string(),
+                meta: None,
+            };
+            return Ok(ReadResourceResult::new(vec![contents]).into());
+        }
+
+        if let Some(name) = uri.strip_prefix("rust-pptx://templates/")
+            && let Some(tpl) = assets::get_template(name)
+        {
+            let contents = ResourceContents::TextResourceContents {
+                uri: request.uri,
+                mime_type: Some("image/svg+xml".to_string()),
+                text: tpl.content.to_string(),
                 meta: None,
             };
             return Ok(ReadResourceResult::new(vec![contents]).into());

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+  <rect x="0" y="0" width="1280" height="720" fill="#0B0A09"/>
+  <text x="80" y="88" font-family="Noto Sans JP, sans-serif" font-size="34" font-weight="bold" fill="#F5F1EA">まとめとネクストステップ</text>
+  <line x1="80" y1="112" x2="1200" y2="112" stroke="#2D2926" stroke-width="2"/>
+  <rect x="80" y="160" width="346" height="440" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+  <text x="112" y="218" font-family="Noto Sans JP, sans-serif" font-size="20" font-weight="bold" fill="#FF6422">ACTION 01</text>
+  <text x="112" y="268" font-family="Noto Sans JP, sans-serif" font-size="22" font-weight="bold" fill="#F5F1EA">最初の一手</text>
+  <text x="112" y="324" font-family="Noto Sans JP, sans-serif" font-size="16" fill="#D4CCC2">具体的な実施項目と担当・期限</text>
+  <rect x="467" y="160" width="346" height="440" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+  <text x="499" y="218" font-family="Noto Sans JP, sans-serif" font-size="20" font-weight="bold" fill="#FF6422">ACTION 02</text>
+  <text x="499" y="268" font-family="Noto Sans JP, sans-serif" font-size="22" font-weight="bold" fill="#F5F1EA">次のステップ</text>
+  <text x="499" y="324" font-family="Noto Sans JP, sans-serif" font-size="16" fill="#D4CCC2">検証方法と合意形成のゴール</text>
+  <rect x="854" y="160" width="346" height="440" rx="8" fill="#171513" stroke="#2D2926" stroke-width="2"/>
+  <text x="886" y="218" font-family="Noto Sans JP, sans-serif" font-size="20" font-weight="bold" fill="#FF6422">ACTION 03</text>
+  <text x="886" y="268" font-family="Noto Sans JP, sans-serif" font-size="22" font-weight="bold" fill="#F5F1EA">展開・定着</text>
+  <text x="886" y="324" font-family="Noto Sans JP, sans-serif" font-size="16" fill="#D4CCC2">ロールアウト計画と効果測定</text>
+</svg>
