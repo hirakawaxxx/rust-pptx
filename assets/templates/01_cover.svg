@@ -8,10 +8,10 @@
   <rect x="0" y="0" width="1280" height="720" fill="#0B0A09"/>
   <rect x="0" y="0" width="1280" height="720" fill="url(#coverBg)"/>
   <rect x="80" y="140" width="96" height="6" rx="3" fill="#FF6422"/>
-  <text x="80" y="210" font-family="Noto Sans JP, sans-serif" font-size="18" font-weight="bold" fill="#FF6422">PRESENTATION TITLE // DECK-01</text>
-  <text x="80" y="310" font-family="Noto Sans JP, sans-serif" font-size="56" font-weight="bold" fill="#F5F1EA">プレゼンテーションの主題</text>
-  <text x="80" y="380" font-family="Noto Sans JP, sans-serif" font-size="24" fill="#B8B0A4">ここにサブタイトルや対象読者・目的を簡潔に記述します</text>
+  <text x="80" y="210" font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif" font-size="18" font-weight="bold" fill="#FF6422">PRESENTATION TITLE // DECK-01</text>
+  <text x="80" y="310" font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif" font-size="56" font-weight="bold" fill="#F5F1EA">プレゼンテーションの主題</text>
+  <text x="80" y="380" font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif" font-size="24" fill="#B8B0A4">ここにサブタイトルや対象読者・目的を簡潔に記述します</text>
   <line x1="80" y1="540" x2="1200" y2="540" stroke="#2D2926" stroke-width="2"/>
-  <text x="80" y="590" font-family="Noto Sans JP, sans-serif" font-size="18" fill="#B8B0A4">発表者名 / 組織名</text>
-  <text x="1200" y="590" text-anchor="end" font-family="Noto Sans JP, sans-serif" font-size="18" fill="#B8B0A4">2026-12-10</text>
+  <text x="80" y="590" font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif" font-size="18" fill="#B8B0A4">発表者名 / 組織名</text>
+  <text x="1200" y="590" text-anchor="end" font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif" font-size="18" fill="#B8B0A4">2026-12-10</text>
 </svg>

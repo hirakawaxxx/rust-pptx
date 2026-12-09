@@ -479,7 +479,7 @@ impl ServerHandler for RustPptxServer {
         let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         info.instructions = Some(
-            "rust-pptx local MCP server for ppt-master compatible SVG-to-PPTX workflows."
+            "rust-pptx local MCP server for ppt-master compatible SVG-to-PPTX workflows. Read `skill://rust-pptx-deck/SKILL.md` via resources/read first, then complete the deck using MCP tools: create_project -> upsert_slide -> preview_slide -> export_pptx (do not bypass via CLI)."
                 .to_string(),
         );
         info
@@ -519,7 +519,13 @@ impl ServerHandler for RustPptxServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        let mut items = Vec::with_capacity(1 + assets::list_templates().len());
+        let mut items = Vec::with_capacity(2 + assets::list_templates().len());
+
+        let mut skill_res = Resource::new(assets::DECK_SKILL_URI, assets::DECK_SKILL_NAME);
+        skill_res.description = Some(format!("Start here: {}", assets::DECK_SKILL_DESCRIPTION));
+        skill_res.mime_type = Some("text/markdown".to_string());
+        items.push(skill_res);
+
         let mut resource = Resource::new(RESOURCE_SVG_CONTRACT_URI, "svg_contract");
         resource.description =
             Some("MVP ppt-master / rust-pptx SVG contract specification".to_string());
@@ -1026,9 +1032,14 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            res_list["result"]["resources"][0]["uri"],
-            RESOURCE_SVG_CONTRACT_URI
+        let resources = res_list["result"]["resources"]
+            .as_array()
+            .expect("resources array");
+        assert_eq!(resources[0]["uri"], assets::DECK_SKILL_URI);
+        assert!(
+            resources
+                .iter()
+                .any(|r| r["uri"] == RESOURCE_SVG_CONTRACT_URI)
         );
 
         let (status, contract_read) = post_mcp(

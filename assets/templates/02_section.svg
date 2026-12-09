@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
   <rect x="0" y="0" width="1280" height="720" fill="#0B0A09"/>
   <rect x="0" y="0" width="12" height="720" fill="#FF6422"/>
-  <text x="100" y="250" font-family="Noto Sans JP, sans-serif" font-size="84" font-weight="bold" fill="#FF6422">01</text>
-  <text x="100" y="340" font-family="Noto Sans JP, sans-serif" font-size="48" font-weight="bold" fill="#F5F1EA">セクション見出し</text>
+  <text x="100" y="250" font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif" font-size="84" font-weight="bold" fill="#FF6422">01</text>
+  <text x="100" y="340" font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif" font-size="48" font-weight="bold" fill="#F5F1EA">セクション見出し</text>
   <line x1="100" y1="385" x2="540" y2="385" stroke="#2D2926" stroke-width="2"/>
-  <text x="100" y="445" font-family="Noto Sans JP, sans-serif" font-size="22" fill="#B8B0A4">この章で扱うトピックと論点を 1〜2 行で要約します</text>
+  <text x="100" y="445" font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif" font-size="22" fill="#B8B0A4">この章で扱うトピックと論点を 1〜2 行で要約します</text>
 </svg>

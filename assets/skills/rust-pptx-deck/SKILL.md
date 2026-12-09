@@ -7,28 +7,32 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 
 `rust-pptx` MCP サーバーを使って、PowerPoint / Keynote で直接編集可能な 16:9 PPTX スライドを作成する標準ワークフローです。
 
-## 1. 事前準備と構成設計（Strategist）
+## 必須ルール（MCP 完結）
 
-1. 必要に応じて `references/strategist.md` と `references/svg-contract.md` を読む。
-2. `create_project` でプロジェクトを作成し、目的・対象読者・ページ構成・配色を `design_spec` に保存する。
-3. ゼロから骨格を書かず、`templates/01_cover.svg`・`02_section.svg`・`03_two_column.svg`・`04_summary.svg` をベースにする。
+- 必ず **MCP ツールのみ**（`create_project` → `upsert_slide` → `preview_slide` → `export_pptx`）で完結させること。
+- ローカルファイル書き出しや CLI（`rust-pptx build -i`）へ迂回しないこと（SQLite に保存されず Web UI に表示されなくなるため）。
 
-## 2. スライド生成と品質検証（Executor）
+## 1. 構成設計（Strategist）
 
-1. 各ページの SVG（`viewBox="0 0 1280 720"`）とスピーカーノートを `upsert_slide` で保存する。
-2. レスポンスを確認し、以下を満たすまで修正する：
-   - `valid == true`（`validation_errors` が空であること。fail-closed のため `invalid` が 1 枚でもあるとエクスポート不可）
-   - `validation_warnings`（`canvas_overflow`, `small_font_size`, `low_contrast`, `text_overlap`）を可能な限り解消すること
-3. `preview_slide` で内蔵 `resvg` の PNG レンダリング結果を目視確認する。
+1. `create_project` でプロジェクトを作成し、目的・対象読者・ページ構成・配色・各ページのレイアウト種別を `design_spec` に記録する。
+2. 必要に応じて `skill://rust-pptx-deck/references/svg-contract.md` を確認する。
 
-## 3. PPTX 出力
+## 2. 自由記述によるビジュアル設計（Executor）
 
-1. 全ページが `valid` になったら `export_pptx` で `.pptx` を書き出す。
-2. 出力先には `.pptx` 拡張子を指定し、`..` を含めないこと。
+- **テンプレートの丸写しや全ページ同一レイアウト（2カラムの連続など）を避けること。**
+- `templates/*.svg` は余白（左右 80px）や文字サイズの参考基準としてのみ使い、各スライドの内容に合わせて **SVG で自由に図解・レイアウトを設計する**。
+- 表現バリエーションの例（すべてネイティブ DrawingML へ変換可能）：
+  - **KPI ハイライト**: 大きな数値（`font-size="48"`〜`64"`）＋ラベル＋単位カード
+  - **比較テーブル / マトリクス**: `<rect>` ヘッダー行・区切り `<line>`・複数列テキスト
+  - **横棒グラフ / 構成比バー**: 数値に比例した幅の `<rect>`＋データラベル
+  - **プロセス図 / フロー**: 角丸ボックス（`rx="8"`）＋矢印（`<polygon>` / `<path>`）
+  - **2x2 マトリクス / タイムライン**: 軸線（`<line>`）＋ノード（`<circle>`）＋注釈
+- キャンバス全体の情報密度と余白のバランスを保ち、カードの半分以上が空白にならないよう高さを内容に合わせる。
+- フォントは `font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif"` を推奨。
 
-## 同梱リファレンス
+## 3. 検証・視覚確認・PPTX 出力
 
-- `references/svg-contract.md`: 許可要素・禁止要素・DrawingML 変換規約
-- `references/strategist.md`: 構成設計ガイド
-- `references/executor.md`: SVG 生成ガイド
-- `templates/01_cover.svg`, `02_section.svg`, `03_two_column.svg`, `04_summary.svg`: 16:9 標準テンプレート
+1. 各スライド（`viewBox="0 0 1280 720"`）とスピーカーノートを `upsert_slide` で保存する。
+2. `valid == true`（`validation_errors` が空）かつ `validation_warnings`（`canvas_overflow`, `small_font_size`, `low_contrast`, `text_overlap`）がゼロになるよう修正する。
+3. `preview_slide` で PNG レンダリング結果を目視確認し、レイアウトの偏りや空白過多があれば調整する。
+4. 全ページ完了後に `export_pptx` で `.pptx` を出力する（出力先は `.pptx` 拡張子・`..` 禁止）。
