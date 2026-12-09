@@ -322,11 +322,15 @@
 
       <section id="quickstart">
         <h2><span class="sec-no">02</span> クイックスタート</h2>
-        <pre><code># リリースビルド
-cargo build --release
+        <pre><code># インストール（Rust 導入済み環境）
+cargo install --git https://github.com/hirakawaxxx/rust-pptx.git --branch main
+
+# インストール後の更新（GitHub Releases から最新バイナリ取得 / --from-source で main から再ビルド）
+rust-pptx update
+rust-pptx update --from-source
 
 # パターン1: MCP クライアントから stdio で自動起動（Web UI も裏で 1 個だけ自動起動）
-# mcpServers 設定に "command": "/path/to/rust-pptx", "args": ["stdio"] を記述
+# mcpServers 設定に "command": "rust-pptx", "args": ["stdio"] を記述
 
 # パターン2: ローカル HTTP MCP サーバー + Web UI を手動起動 (http://127.0.0.1:3000)
 ./target/release/rust-pptx serve --port 3000
@@ -355,6 +359,7 @@ cargo build --release
             <tr><td><code>rust-pptx serve [--port 3000]</code></td><td>ローカル MCP サーバー + Web UI（<code>127.0.0.1</code> 限定）を起動</td></tr>
             <tr><td><code>rust-pptx stdio [--port 3000] [--no-web]</code></td><td>stdio MCP サーバーを起動（未起動なら裏で Web UI サーバーを 1 個だけ自動起動）</td></tr>
             <tr><td><code>rust-pptx stop</code></td><td>バックグラウンドの Web UI サーバーを PID ファイル経由で停止</td></tr>
+            <tr><td><code>rust-pptx update [--from-source]</code></td><td>GitHub Releases 最新バイナリへ自己更新（<code>--from-source</code> で <code>main</code> から再ビルド）</td></tr>
             <tr><td><code>rust-pptx build -o out.pptx &lt;svg...&gt;</code></td><td>SVG ファイル群を検証し、ネイティブ DrawingML PPTX を生成</td></tr>
             <tr><td><code>rust-pptx build --project &lt;id&gt; -o out.pptx</code></td><td>SQLite に保存されたプロジェクトから PPTX を出力（履歴記録付き）</td></tr>
             <tr><td><code>rust-pptx check [--json] &lt;svg...&gt;</code></td><td>SVG 規約検証（fail-closed）と視覚品質 Lint 警告を出力</td></tr>
