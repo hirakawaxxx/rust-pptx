@@ -44,6 +44,12 @@ pub enum Command {
     },
     /// Stop the background Web UI / HTTP MCP server started via PID file
     Stop,
+    /// Update rust-pptx from GitHub Releases (or from main via cargo with --from-source)
+    Update {
+        /// Build and install latest main directly via `cargo install --git`
+        #[arg(long)]
+        from_source: bool,
+    },
     /// Build a PPTX file from local SVGs or a stored project
     Build {
         /// Output path for the generated PPTX file
@@ -118,6 +124,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Update { from_source } => run_update(db_override, from_source),
         Command::Build {
             output,
             input,
@@ -130,6 +137,105 @@ pub async fn run(cli: Cli) -> Result<()> {
             scale,
         } => run_preview(&input, &output, scale),
         Command::Project { action } => run_project(db_override, action),
+    }
+}
+
+fn run_update(db_override: Option<&Path>, from_source: bool) -> Result<()> {
+    const REPO_URL: &str = "https://github.com/hirakawaxxx/rust-pptx";
+
+    if crate::mcp::stop_web_daemon(db_override)? {
+        println!("Stopped background rust-pptx server before update");
+    }
+
+    if from_source {
+        let status = std::process::Command::new("cargo")
+            .args([
+                "install",
+                "--git",
+                &format!("{REPO_URL}.git"),
+                "--branch",
+                "main",
+                "--force",
+            ])
+            .status()
+            .context("failed to run `cargo install`")?;
+        if !status.success() {
+            bail!("`cargo install` failed with status: {status}");
+        }
+        println!("Updated rust-pptx from main via cargo");
+        return Ok(());
+    }
+
+    let (asset, bin_name) = current_release_asset()?;
+    let download_url = format!("{REPO_URL}/releases/latest/download/{asset}");
+    let tmp_dir = std::env::temp_dir().join(format!("rust-pptx-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir)?;
+    let archive_path = tmp_dir.join(asset);
+
+    // shortcut: shells out to OS-provided `curl` + `tar` to avoid adding HTTP/tar crates
+    let dl = std::process::Command::new("curl")
+        .args(["-fsSL", "-o"])
+        .arg(&archive_path)
+        .arg(&download_url)
+        .status()
+        .context("failed to invoke curl")?;
+    if !dl.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        bail!(
+            "failed to download {download_url} (no GitHub Release published yet? Try `rust-pptx update --from-source`)"
+        );
+    }
+
+    let extract = std::process::Command::new("tar")
+        .args(["-xf"])
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&tmp_dir)
+        .status()
+        .context("failed to invoke tar")?;
+    if !extract.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        bail!(
+            "failed to extract release archive {}",
+            archive_path.display()
+        );
+    }
+
+    let extracted_bin = tmp_dir.join(bin_name);
+    if !extracted_bin.exists() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        bail!("release archive did not contain {bin_name}");
+    }
+
+    let current_exe = std::env::current_exe().context("failed to locate current executable")?;
+    let staged = current_exe.with_extension("new");
+    std::fs::copy(&extracted_bin, &staged)?;
+    #[cfg(windows)]
+    {
+        let backup = current_exe.with_extension("old");
+        let _ = std::fs::remove_file(&backup);
+        std::fs::rename(&current_exe, &backup)?;
+    }
+    std::fs::rename(&staged, &current_exe)?;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    println!(
+        "Updated {} from GitHub Releases ({asset})",
+        current_exe.display()
+    );
+    Ok(())
+}
+
+fn current_release_asset() -> Result<(&'static str, &'static str)> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok(("rust-pptx-aarch64-apple-darwin.tar.gz", "rust-pptx")),
+        ("macos", "x86_64") => Ok(("rust-pptx-x86_64-apple-darwin.tar.gz", "rust-pptx")),
+        ("linux", "x86_64") => Ok(("rust-pptx-x86_64-unknown-linux-gnu.tar.gz", "rust-pptx")),
+        ("windows", "x86_64") => Ok(("rust-pptx-x86_64-pc-windows-msvc.zip", "rust-pptx.exe")),
+        (os, arch) => bail!(
+            "no prebuilt release archive for {os}/{arch}; use `rust-pptx update --from-source`"
+        ),
     }
 }
 

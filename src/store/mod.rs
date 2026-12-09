@@ -72,8 +72,9 @@ impl Store {
 
 /// Returns the default SQLite database path: `~/.rust-pptx/store.db`.
 pub fn default_db_path() -> Result<PathBuf> {
-    let home =
-        std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME environment variable is not set"))?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or_else(|| anyhow!("HOME/USERPROFILE environment variable is not set"))?;
     Ok(PathBuf::from(home)
         .join(DEFAULT_DB_DIR)
         .join(DEFAULT_DB_FILE))

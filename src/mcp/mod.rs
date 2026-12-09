@@ -775,7 +775,13 @@ pub fn stop_web_daemon(db_path: Option<&Path>) -> Result<bool> {
         return Ok(false);
     }
 
-    // shortcut: uses POSIX `kill` CLI to avoid adding a platform-specific signal crate
+    #[cfg(windows)]
+    let status = ProcessCommand::new("taskkill")
+        .args(["/PID", pid, "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(not(windows))]
     let status = ProcessCommand::new("kill")
         .args(["-TERM", pid])
         .stdout(Stdio::null())
@@ -825,7 +831,7 @@ fn pid_file_path(db_path: Option<&Path>) -> Option<PathBuf> {
     if let Some(db) = db_path {
         return Some(db.with_file_name("serve.pid"));
     }
-    let home = std::env::var_os("HOME")?;
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     Some(PathBuf::from(home).join(".rust-pptx").join("serve.pid"))
 }
 
