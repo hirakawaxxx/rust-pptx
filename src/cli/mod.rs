@@ -27,7 +27,11 @@ pub enum Command {
         port: u16,
     },
     /// Build a PPTX file from local SVGs or a stored project
-    Build,
+    Build {
+        /// Output path for the generated PPTX file
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Validate an SVG file against the ppt-master contract
     Check,
     /// Render an SVG file to PNG using resvg
@@ -39,7 +43,11 @@ pub enum Command {
 pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Serve { port } => crate::mcp::serve_http(port).await,
-        Command::Build => bail!("`build` is not implemented yet"),
+        Command::Build { output } => {
+            crate::pptx::write_minimal_pptx_file(&output)?;
+            tracing::info!(path = %output.display(), "wrote minimal PPTX file");
+            Ok(())
+        }
         Command::Check => bail!("`check` is not implemented yet"),
         Command::Preview => bail!("`preview` is not implemented yet"),
         Command::Project => bail!("`project` is not implemented yet"),
