@@ -12,10 +12,11 @@ use rmcp::{
     handler::server::wrapper::Parameters,
     model::{
         CallToolResult, ContentBlock, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
-        Implementation, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
-        PaginatedRequestParams, Prompt, PromptMessage, ReadResourceRequestParams,
-        ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate,
-        Role, ServerCapabilities, ServerConfig,
+        GetSkillRequestParams, GetSkillResult, Implementation, ListPromptsResult,
+        ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, PaginatedRequestParams,
+        Prompt, PromptMessage, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+        Resource, ResourceContents, ResourceTemplate, Role, ServerCapabilities, ServerConfig,
+        Skill, SkillFrontmatter, SkillResource, SkillResources,
     },
     schemars,
     service::RequestContext,
@@ -471,6 +472,7 @@ impl ServerHandler for RustPptxServer {
             .enable_tools()
             .enable_prompts()
             .enable_resources()
+            .enable_skills()
             .build();
         let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
@@ -581,6 +583,16 @@ impl ServerHandler for RustPptxServer {
             return Ok(ReadResourceResult::new(vec![contents]).into());
         }
 
+        if let Some(skill_file) = assets::get_skill_file(uri) {
+            let contents = ResourceContents::TextResourceContents {
+                uri: request.uri,
+                mime_type: Some(skill_file.mime_type.to_string()),
+                text: skill_file.content.to_string(),
+                meta: None,
+            };
+            return Ok(ReadResourceResult::new(vec![contents]).into());
+        }
+
         if let Some(rest) = uri.strip_prefix("rust-pptx://projects/")
             && let Some(project_id) = rest.strip_suffix("/status")
             && !project_id.is_empty()
@@ -626,6 +638,41 @@ impl ServerHandler for RustPptxServer {
             None,
         ))
     }
+
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, McpError> {
+        Ok(ListSkillsResult::with_all_items(vec![build_deck_skill()]))
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, McpError> {
+        if request.uri == assets::DECK_SKILL_URI {
+            Ok(GetSkillResult::new(build_deck_skill()))
+        } else {
+            Err(McpError::invalid_params(
+                format!("unknown skill URI: {}", request.uri),
+                None,
+            ))
+        }
+    }
+}
+
+fn build_deck_skill() -> Skill {
+    let files = assets::list_deck_skill_files()
+        .iter()
+        .map(|f| SkillResource::from_bytes(f.uri, f.content.as_bytes()))
+        .collect();
+    Skill::new(
+        assets::DECK_SKILL_URI,
+        SkillFrontmatter::new(assets::DECK_SKILL_NAME, assets::DECK_SKILL_DESCRIPTION),
+        SkillResources::Files(files),
+    )
 }
 
 /// Returns the default Streamable HTTP configuration bound to loopback origins.
@@ -1043,5 +1090,93 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn skills_over_mcp_serves_validated_manifest_and_files() {
+        let app = test_app();
+
+        // 1. initialize declares io.modelcontextprotocol/skills extension
+        let (status, init) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": { "name": "skills-test", "version": "0.1.0" }
+                }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "init: {init}");
+        assert!(
+            init["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]
+                .is_object(),
+            "missing skills extension capability: {init}"
+        );
+
+        // 2. skills/list returns valid SEP-2640 manifest
+        let (status, list) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "skills/list",
+                "params": {}
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "skills/list: {list}");
+        let skills: Vec<Skill> =
+            serde_json::from_value(list["result"]["skills"].clone()).expect("parse skills");
+        assert_eq!(skills.len(), 1);
+        skills[0].validate().expect("SEP-2640 skill validation");
+        assert_eq!(skills[0].uri, assets::DECK_SKILL_URI);
+
+        // 3. skills/get returns matching entry and SHA-256 digests match resources/read bytes
+        let (status, got) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "skills/get",
+                "params": { "uri": assets::DECK_SKILL_URI }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "skills/get: {got}");
+        let skill: Skill =
+            serde_json::from_value(got["result"]["skill"].clone()).expect("parse skill");
+        let SkillResources::Files(entries) = skill.resources else {
+            panic!("expected static file manifest");
+        };
+        assert_eq!(entries.len(), assets::list_deck_skill_files().len());
+
+        for entry in entries {
+            let (status, read) = post_mcp(
+                &app,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "resources/read",
+                    "params": { "uri": entry.uri }
+                }),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "read {}: {read}", entry.uri);
+            let text = read["result"]["contents"][0]["text"]
+                .as_str()
+                .expect("resource text");
+            entry
+                .verify(text.as_bytes())
+                .expect("SHA-256 digest and byte size must match manifest");
+        }
     }
 }

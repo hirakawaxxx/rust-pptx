@@ -82,6 +82,73 @@ pub fn get_template(name: &str) -> Option<&'static TemplateAsset> {
     TEMPLATES.iter().find(|t| t.name == key)
 }
 
+/// SEP-2640 Skills over MCP metadata for the bundled `rust-pptx-deck` skill.
+pub const DECK_SKILL_NAME: &str = "rust-pptx-deck";
+pub const DECK_SKILL_DESCRIPTION: &str = "Create and refine natively editable 16:9 PowerPoint (.pptx) presentations via rust-pptx MCP tools using the ppt-master SVG-to-DrawingML workflow.";
+pub const DECK_SKILL_URI: &str = "skill://rust-pptx-deck/SKILL.md";
+pub const DECK_SKILL_MD: &str = include_str!("../../assets/skills/rust-pptx-deck/SKILL.md");
+
+/// One file served under a `skill://` URI for SEP-2640 Skills over MCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillFileAsset {
+    pub uri: &'static str,
+    pub mime_type: &'static str,
+    pub content: &'static str,
+}
+
+const DECK_SKILL_FILES: &[SkillFileAsset] = &[
+    SkillFileAsset {
+        uri: DECK_SKILL_URI,
+        mime_type: "text/markdown",
+        content: DECK_SKILL_MD,
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/svg-contract.md",
+        mime_type: "text/markdown",
+        content: SVG_CONTRACT,
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/strategist.md",
+        mime_type: "text/markdown",
+        content: STRATEGIST_PROMPT,
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/executor.md",
+        mime_type: "text/markdown",
+        content: EXECUTOR_PROMPT,
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/templates/01_cover.svg",
+        mime_type: "image/svg+xml",
+        content: include_str!("../../assets/templates/01_cover.svg"),
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/templates/02_section.svg",
+        mime_type: "image/svg+xml",
+        content: include_str!("../../assets/templates/02_section.svg"),
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/templates/03_two_column.svg",
+        mime_type: "image/svg+xml",
+        content: include_str!("../../assets/templates/03_two_column.svg"),
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/templates/04_summary.svg",
+        mime_type: "image/svg+xml",
+        content: include_str!("../../assets/templates/04_summary.svg"),
+    },
+];
+
+/// Lists all files belonging to the bundled `rust-pptx-deck` skill.
+pub fn list_deck_skill_files() -> &'static [SkillFileAsset] {
+    DECK_SKILL_FILES
+}
+
+/// Looks up a bundled `skill://` file by URI.
+pub fn get_skill_file(uri: &str) -> Option<&'static SkillFileAsset> {
+    DECK_SKILL_FILES.iter().find(|f| f.uri == uri)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
