@@ -45,6 +45,19 @@ pub struct Project {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub canvas_format: String,
+    pub project_dir: Option<String>,
+    pub updated_at: String,
+    pub slide_count: usize,
+    pub invalid_count: usize,
+    pub export_count: usize,
+    pub cover_svg: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CreateProjectInput {
     pub name: String,

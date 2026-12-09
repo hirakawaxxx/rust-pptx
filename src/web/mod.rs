@@ -13,23 +13,8 @@ use serde_json::json;
 
 use crate::mcp::AppState;
 use crate::pptx::{export_project_to_bytes, export_project_to_file};
-use crate::store::{
-    ExportRecord, Project, Slide, SlideRevision, UpsertSlideInput, ValidationStatus,
-};
+use crate::store::{ExportRecord, Project, Slide, SlideRevision, UpsertSlideInput};
 use crate::svg::{ValidationError, render_svg_to_png_with_fontdb, validate_svg};
-
-#[derive(Debug, Serialize)]
-pub struct ProjectListItem {
-    pub id: String,
-    pub name: String,
-    pub canvas_format: String,
-    pub project_dir: Option<String>,
-    pub updated_at: String,
-    pub slide_count: usize,
-    pub invalid_count: usize,
-    pub export_count: usize,
-    pub cover_svg: Option<String>,
-}
 
 #[derive(Debug, Serialize)]
 pub struct SlideDetail {
@@ -163,45 +148,20 @@ async fn serve_index() -> Html<&'static str> {
 }
 
 async fn list_projects(State(state): State<Arc<AppState>>) -> Response {
-    let Ok(store) = state.store.lock() else {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-    };
+    let result = tokio::task::spawn_blocking(move || {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "database lock poisoned".to_string())?;
+        store.list_project_summaries().map_err(|e| e.to_string())
+    })
+    .await;
 
-    let projects = match store.list_projects() {
-        Ok(list) => list,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
-
-    let mut items = Vec::with_capacity(projects.len());
-    for project in projects {
-        let slides = match store.list_slides(&project.id) {
-            Ok(s) => s,
-            Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        };
-        let exports = match store.list_exports(&project.id) {
-            Ok(e) => e,
-            Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        };
-        let invalid_count = slides
-            .iter()
-            .filter(|s| s.revision.validation_status == ValidationStatus::Invalid)
-            .count();
-        let cover_svg = slides.first().map(|s| s.revision.svg_content.clone());
-
-        items.push(ProjectListItem {
-            id: project.id,
-            name: project.name,
-            canvas_format: project.canvas_format,
-            project_dir: project.project_dir,
-            updated_at: project.updated_at,
-            slide_count: slides.len(),
-            invalid_count,
-            export_count: exports.len(),
-            cover_svg,
-        });
+    match result {
+        Ok(Ok(items)) => Json(json!({ "projects": items })).into_response(),
+        Ok(Err(msg)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, msg),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
-
-    Json(json!({ "projects": items })).into_response()
 }
 
 async fn get_project_detail(
@@ -316,34 +276,44 @@ async fn preview_slide_png(
     AxumPath((project_id, page_index)): AxumPath<(String, i64)>,
     Query(query): Query<PreviewQuery>,
 ) -> Response {
-    let svg_content = {
-        let Ok(store) = state.store.lock() else {
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-        };
-        match store.get_slide(&project_id, page_index) {
-            Ok(Some(item)) => item.revision.svg_content,
-            Ok(None) => {
-                return api_error(
-                    StatusCode::NOT_FOUND,
-                    format!("slide not found: project={project_id}, page={page_index}"),
-                );
-            }
-            Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        }
-    };
-
     let scale = query.scale.unwrap_or(1.0);
-    match render_svg_to_png_with_fontdb(&svg_content, scale, Arc::clone(&state.fontdb)) {
-        Ok(rendered) => (
+    let rendered = tokio::task::spawn_blocking(move || {
+        let svg_content = {
+            let store = state.store.lock().map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "database lock poisoned".to_string(),
+                )
+            })?;
+            match store.get_slide(&project_id, page_index) {
+                Ok(Some(item)) => item.revision.svg_content,
+                Ok(None) => {
+                    return Err((
+                        StatusCode::NOT_FOUND,
+                        format!("slide not found: project={project_id}, page={page_index}"),
+                    ));
+                }
+                Err(err) => return Err((StatusCode::INTERNAL_SERVER_ERROR, err.to_string())),
+            }
+        };
+
+        render_svg_to_png_with_fontdb(&svg_content, scale, Arc::clone(&state.fontdb))
+            .map_err(|err| (StatusCode::BAD_REQUEST, format!("PNG render failed: {err}")))
+    })
+    .await;
+
+    match rendered {
+        Ok(Ok(png)) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "image/png"),
                 (header::CACHE_CONTROL, "no-store"),
             ],
-            rendered.bytes,
+            png.bytes,
         )
             .into_response(),
-        Err(err) => api_error(StatusCode::BAD_REQUEST, format!("PNG render failed: {err}")),
+        Ok(Err((status, msg))) => api_error(status, msg),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
 }
 
@@ -352,16 +322,26 @@ async fn export_pptx_to_path(
     AxumPath(project_id): AxumPath<String>,
     Json(payload): Json<ExportPathPayload>,
 ) -> Response {
-    let Ok(store) = state.store.lock() else {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-    };
+    let result = tokio::task::spawn_blocking(move || {
+        let store = state.store.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database lock poisoned".to_string(),
+            )
+        })?;
+        export_project_to_file(&store, &project_id, &payload.output_path).map_err(|err| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("PPTX export failed: {err}"),
+            )
+        })
+    })
+    .await;
 
-    match export_project_to_file(&store, &project_id, &payload.output_path) {
-        Ok(record) => Json(record).into_response(),
-        Err(err) => api_error(
-            StatusCode::BAD_REQUEST,
-            format!("PPTX export failed: {err}"),
-        ),
+    match result {
+        Ok(Ok(record)) => Json(record).into_response(),
+        Ok(Err((status, msg))) => api_error(status, msg),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
 }
 
@@ -370,19 +350,29 @@ async fn download_pptx(
     AxumPath(project_id): AxumPath<String>,
 ) -> Response {
     let filename = format!("{}.pptx", sanitize_filename(&project_id));
-    let bytes = {
-        let Ok(store) = state.store.lock() else {
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-        };
-        match export_project_to_bytes(&store, &project_id, "browser-download", &filename) {
-            Ok((b, _record)) => b,
-            Err(err) => {
-                return api_error(
+    let filename_for_task = filename.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let store = state.store.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database lock poisoned".to_string(),
+            )
+        })?;
+        export_project_to_bytes(&store, &project_id, "browser-download", &filename_for_task)
+            .map(|(b, _)| b)
+            .map_err(|err| {
+                (
                     StatusCode::BAD_REQUEST,
                     format!("PPTX export failed: {err}"),
-                );
-            }
-        }
+                )
+            })
+    })
+    .await;
+
+    let bytes = match result {
+        Ok(Ok(b)) => b,
+        Ok(Err((status, msg))) => return api_error(status, msg),
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
 
     let disposition = format!("attachment; filename=\"{filename}\"");
@@ -429,7 +419,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::store::CreateProjectInput;
+    use crate::store::{CreateProjectInput, ValidationStatus};
 
     fn seeded_app() -> (Router, String) {
         let state = Arc::new(AppState::in_memory_for_tests().expect("state"));

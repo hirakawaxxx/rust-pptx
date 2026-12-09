@@ -364,39 +364,47 @@ impl RustPptxServer {
         name = "preview_slide",
         description = "Render a stored slide SVG into a PNG image using resvg for visual inspection."
     )]
-    fn preview_slide(
+    async fn preview_slide(
         &self,
         Parameters(params): Parameters<PreviewSlideParams>,
     ) -> Result<CallToolResult, McpError> {
-        let svg_content = {
-            let store = lock_store(&self.state)?;
-            let Some(item) = store
-                .get_slide(&params.project_id, params.page_index)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
-            else {
-                return Ok(tool_error(format!(
-                    "slide not found: project_id={}, page_index={}",
-                    params.project_id, params.page_index
-                )));
-            };
-            item.revision.svg_content
-        };
-
+        let state = Arc::clone(&self.state);
+        let project_id = params.project_id;
+        let page_index = params.page_index;
         let scale = params.scale.unwrap_or(0.5);
-        let rendered = match render_svg_to_png_with_fontdb(
-            &svg_content,
-            scale,
-            Arc::clone(&self.state.fontdb),
-        ) {
+
+        let rendered = tokio::task::spawn_blocking(move || {
+            let svg_content = {
+                let store = lock_store(&state)?;
+                let Some(item) = store
+                    .get_slide(&project_id, page_index)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                else {
+                    return Ok(Err(format!(
+                        "slide not found: project_id={project_id}, page_index={page_index}"
+                    )));
+                };
+                item.revision.svg_content
+            };
+
+            Ok::<_, McpError>(
+                render_svg_to_png_with_fontdb(&svg_content, scale, Arc::clone(&state.fontdb))
+                    .map_err(|err| format!("failed to render PNG preview: {err}")),
+            )
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("preview task failed: {e}"), None))??;
+
+        let rendered = match rendered {
             Ok(png) => png,
-            Err(err) => return Ok(tool_error(format!("failed to render PNG preview: {err}"))),
+            Err(msg) => return Ok(tool_error(msg)),
         };
 
         let b64 = BASE64_STANDARD.encode(&rendered.bytes);
         Ok(CallToolResult::success(vec![
             ContentBlock::text(format!(
                 "Rendered slide {} ({}x{} px, {} bytes)",
-                params.page_index,
+                page_index,
                 rendered.width,
                 rendered.height,
                 rendered.bytes.len()
@@ -409,14 +417,18 @@ impl RustPptxServer {
         name = "export_pptx",
         description = "Convert all stored slides of a project into a native DrawingML PPTX file and record export history."
     )]
-    fn export_pptx(
+    async fn export_pptx(
         &self,
         Parameters(params): Parameters<ExportPptxParams>,
     ) -> Result<Json<ExportPptxResponse>, McpError> {
-        let store = lock_store(&self.state)?;
-        let record: ExportRecord =
+        let state = Arc::clone(&self.state);
+        let record: ExportRecord = tokio::task::spawn_blocking(move || {
+            let store = lock_store(&state)?;
             export_project_to_file(&store, &params.project_id, &params.output_path)
-                .map_err(|e| McpError::invalid_params(format!("PPTX export failed: {e}"), None))?;
+                .map_err(|e| McpError::invalid_params(format!("PPTX export failed: {e}"), None))
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("export task failed: {e}"), None))??;
 
         Ok(Json(ExportPptxResponse {
             export_id: record.id,

@@ -3,8 +3,8 @@ pub mod migrations;
 pub mod models;
 
 pub use models::{
-    CreateProjectInput, ExportRecord, Project, RecordExportInput, Slide, SlideRevision,
-    SlideWithRevision, UpsertSlideInput, ValidationStatus,
+    CreateProjectInput, ExportRecord, Project, ProjectSummary, RecordExportInput, Slide,
+    SlideRevision, SlideWithRevision, UpsertSlideInput, ValidationStatus,
 };
 
 use std::path::{Path, PathBuf};

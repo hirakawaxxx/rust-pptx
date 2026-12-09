@@ -2,13 +2,13 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::Store;
 use super::models::{
-    CreateProjectInput, ExportRecord, Project, RecordExportInput, Slide, SlideRevision,
-    SlideWithRevision, UpsertSlideInput, ValidationStatus,
+    CreateProjectInput, ExportRecord, Project, ProjectSummary, RecordExportInput, Slide,
+    SlideRevision, SlideWithRevision, UpsertSlideInput, ValidationStatus,
 };
 
 fn now_iso8601() -> String {
@@ -150,6 +150,53 @@ impl Store {
         Ok(projects)
     }
 
+    /// Lists all projects with slide/invalid/export counts and cover SVG in a single SQL query.
+    pub fn list_project_summaries(&self) -> Result<Vec<ProjectSummary>> {
+        let mut stmt = self.connection().prepare(
+            "SELECT
+                p.id,
+                p.name,
+                p.canvas_format,
+                p.project_dir,
+                p.updated_at,
+                (SELECT COUNT(*) FROM slides s WHERE s.project_id = p.id) AS slide_count,
+                (SELECT COUNT(*)
+                 FROM slides s
+                 INNER JOIN slide_revisions r ON r.id = s.current_revision_id
+                 WHERE s.project_id = p.id AND r.validation_status = 'invalid') AS invalid_count,
+                (SELECT COUNT(*) FROM exports e WHERE e.project_id = p.id) AS export_count,
+                (SELECT r.svg_content
+                 FROM slides s
+                 INNER JOIN slide_revisions r ON r.id = s.current_revision_id
+                 WHERE s.project_id = p.id AND r.validation_status != 'invalid'
+                 ORDER BY s.page_index ASC
+                 LIMIT 1) AS cover_svg
+             FROM projects p
+             ORDER BY p.updated_at DESC, p.created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let slide_count: i64 = row.get(5)?;
+            let invalid_count: i64 = row.get(6)?;
+            let export_count: i64 = row.get(7)?;
+            Ok(ProjectSummary {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                canvas_format: row.get(2)?,
+                project_dir: row.get(3)?,
+                updated_at: row.get(4)?,
+                slide_count: slide_count.max(0) as usize,
+                invalid_count: invalid_count.max(0) as usize,
+                export_count: export_count.max(0) as usize,
+                cover_svg: row.get(8)?,
+            })
+        })?;
+        let mut summaries = Vec::new();
+        for row in rows {
+            summaries.push(row?);
+        }
+        Ok(summaries)
+    }
+
     /// Updates a project's `design_spec` and `updated_at`.
     pub fn update_project_design_spec(
         &self,
@@ -177,43 +224,33 @@ impl Store {
         let now = now_iso8601();
         let tx = self
             .connection_mut()
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("failed to start upsert_slide transaction")?;
 
-        let existing: Option<(String, Option<String>)> = tx
-            .query_row(
-                "SELECT id, title FROM slides WHERE project_id = ?1 AND page_index = ?2",
-                params![input.project_id, input.page_index],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
+        let candidate_slide_id = new_id();
+        let (slide_id, effective_title): (String, Option<String>) = tx.query_row(
+            "INSERT INTO slides (id, project_id, page_index, title, current_revision_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5)
+             ON CONFLICT(project_id, page_index) DO UPDATE SET
+                title = COALESCE(excluded.title, slides.title),
+                updated_at = excluded.updated_at
+             RETURNING id, title",
+            params![
+                candidate_slide_id,
+                input.project_id,
+                input.page_index,
+                input.title,
+                now,
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
 
-        let (slide_id, effective_title, next_revision_no) = match existing {
-            Some((slide_id, existing_title)) => {
-                let max_rev: i64 = tx.query_row(
-                    "SELECT COALESCE(MAX(revision_no), 0) FROM slide_revisions WHERE slide_id = ?1",
-                    params![slide_id],
-                    |row| row.get(0),
-                )?;
-                let title = input.title.or(existing_title);
-                (slide_id, title, max_rev + 1)
-            }
-            None => {
-                let slide_id = new_id();
-                tx.execute(
-                    "INSERT INTO slides (id, project_id, page_index, title, current_revision_id, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
-                    params![
-                        slide_id,
-                        input.project_id,
-                        input.page_index,
-                        input.title,
-                        now,
-                    ],
-                )?;
-                (slide_id, input.title, 1)
-            }
-        };
+        let max_rev: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(revision_no), 0) FROM slide_revisions WHERE slide_id = ?1",
+            params![slide_id],
+            |row| row.get(0),
+        )?;
+        let next_revision_no = max_rev + 1;
 
         let revision_id = new_id();
         tx.execute(
@@ -346,7 +383,7 @@ impl Store {
         let now = now_iso8601();
         let tx = self
             .connection_mut()
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("failed to start rollback transaction")?;
 
         let slide_id: String = tx
