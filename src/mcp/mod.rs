@@ -637,8 +637,9 @@ pub fn default_streamable_http_config() -> StreamableHttpServerConfig {
         .with_allowed_origins(ALLOWED_LOCAL_ORIGINS)
 }
 
-/// Builds the Axum router with `/health` and the Streamable HTTP `/mcp` endpoint.
+/// Builds the Axum router with `/health`, `/mcp` (Streamable HTTP), and the local Web UI / REST API.
 pub fn build_router(state: Arc<AppState>, config: StreamableHttpServerConfig) -> Router {
+    let web = crate::web::web_router(Arc::clone(&state));
     let mcp_service = StreamableHttpService::new(
         move || Ok(RustPptxServer::new(Arc::clone(&state))),
         LocalSessionManager::default().into(),
@@ -648,6 +649,7 @@ pub fn build_router(state: Arc<AppState>, config: StreamableHttpServerConfig) ->
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route_service("/mcp", mcp_service)
+        .merge(web)
 }
 
 /// Starts the Streamable HTTP MCP server bound strictly to `127.0.0.1:<port>`.
