@@ -1,6 +1,10 @@
+use std::str::FromStr;
+
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
+use roxmltree::Document;
 use serde::{Deserialize, Serialize};
+use svgtypes::Color;
 
 use crate::store::ValidationStatus;
 
@@ -49,6 +53,7 @@ pub struct ValidationReport {
     pub valid: bool,
     pub view_box: Option<ViewBox>,
     pub errors: Vec<ValidationError>,
+    pub warnings: Vec<ValidationError>,
 }
 
 impl ValidationReport {
@@ -132,11 +137,199 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
         });
     }
 
+    let warnings = match (errors.is_empty(), view_box) {
+        (true, Some(vb)) => collect_quality_warnings(svg, vb),
+        _ => Vec::new(),
+    };
+
     ValidationReport {
         valid: errors.is_empty(),
         view_box,
         errors,
+        warnings,
     }
+}
+
+fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
+    let Ok(doc) = Document::parse(svg) else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    let mut bg_rgb: (u8, u8, u8) = (255, 255, 255);
+    let mut found_bg = false;
+    let mut text_boxes: Vec<(f64, f64, f64, f64, String)> = Vec::new();
+
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let tag = node.tag_name().name();
+        match tag {
+            "rect" => {
+                let x = attr_num(node, "x").unwrap_or(0.0);
+                let y = attr_num(node, "y").unwrap_or(0.0);
+                let w = attr_num(node, "width").unwrap_or(0.0);
+                let h = attr_num(node, "height").unwrap_or(0.0);
+                // shortcut: detect solid full-canvas bg rect only; upgrade to resvg pixel sampling for gradient/card backgrounds
+                if !found_bg
+                    && w >= vb.width * 0.8
+                    && h >= vb.height * 0.8
+                    && let Some(fill) = node.attribute("fill").and_then(parse_hex_or_css_rgb)
+                {
+                    bg_rgb = fill;
+                    found_bg = true;
+                }
+                if w > 0.0
+                    && h > 0.0
+                    && !has_ancestor_transform(node)
+                    && is_out_of_viewbox(x, y, x + w, y + h, vb)
+                {
+                    warnings.push(ValidationError {
+                        code: "canvas_overflow".to_string(),
+                        message: format!(
+                            "<rect> ({x:.0},{y:.0} {}x{}) extends outside viewBox",
+                            w.round(),
+                            h.round()
+                        ),
+                        element: Some("rect".to_string()),
+                    });
+                }
+            }
+            "text" | "tspan" => {
+                if let Some(fs) = attr_num(node, "font-size")
+                    && fs < 12.0
+                {
+                    warnings.push(ValidationError {
+                        code: "small_font_size".to_string(),
+                        message: format!(
+                            "<{tag}> font-size {fs}px is below recommended minimum (12px)"
+                        ),
+                        element: Some(tag.to_string()),
+                    });
+                }
+                if tag == "text" {
+                    let fs = attr_num(node, "font-size").unwrap_or(16.0);
+                    if let Some(fill) = node.attribute("fill").and_then(parse_hex_or_css_rgb) {
+                        let ratio = contrast_ratio(fill, bg_rgb);
+                        if ratio < 3.0 {
+                            warnings.push(ValidationError {
+                                code: "low_contrast".to_string(),
+                                message: format!(
+                                    "<text> contrast ratio {ratio:.2}:1 against slide background is below 3.0:1"
+                                ),
+                                element: Some("text".to_string()),
+                            });
+                        }
+                    }
+
+                    let content: String = node
+                        .descendants()
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                        .collect();
+                    let trimmed = content.trim();
+                    if !trimmed.is_empty() && !has_ancestor_transform(node) {
+                        let x = attr_num(node, "x").unwrap_or(0.0);
+                        let y = attr_num(node, "y").unwrap_or(0.0);
+                        // shortcut: axis-aligned estimated text box; upgrade to font glyph metrics if false positives appear
+                        let est_w: f64 = trimmed
+                            .chars()
+                            .map(|c| if c.is_ascii() { fs * 0.6 } else { fs * 1.0 })
+                            .sum();
+                        let left = match node.attribute("text-anchor") {
+                            Some("middle") => x - est_w * 0.5,
+                            Some("end") => x - est_w,
+                            _ => x,
+                        };
+                        let top = y - fs * 0.85;
+                        let right = left + est_w;
+                        let bottom = top + fs * 1.2;
+
+                        if is_out_of_viewbox(left, top, right, bottom, vb) {
+                            warnings.push(ValidationError {
+                                code: "canvas_overflow".to_string(),
+                                message: format!(
+                                    "<text> '{}' may extend outside viewBox",
+                                    trimmed.chars().take(24).collect::<String>()
+                                ),
+                                element: Some("text".to_string()),
+                            });
+                        }
+
+                        for (ox1, oy1, ox2, oy2, other) in &text_boxes {
+                            let iw = right.min(*ox2) - left.max(*ox1);
+                            let ih = bottom.min(*oy2) - top.max(*oy1);
+                            if iw > 4.0 && ih > 4.0 {
+                                warnings.push(ValidationError {
+                                    code: "text_overlap".to_string(),
+                                    message: format!(
+                                        "<text> '{}' overlaps with '{}'",
+                                        trimmed.chars().take(16).collect::<String>(),
+                                        other
+                                    ),
+                                    element: Some("text".to_string()),
+                                });
+                                break;
+                            }
+                        }
+                        text_boxes.push((
+                            left,
+                            top,
+                            right,
+                            bottom,
+                            trimmed.chars().take(16).collect(),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    warnings
+}
+
+fn attr_num(node: roxmltree::Node<'_, '_>, name: &str) -> Option<f64> {
+    let raw = node.attribute(name)?.trim();
+    raw.strip_suffix("px").unwrap_or(raw).parse::<f64>().ok()
+}
+
+fn has_ancestor_transform(node: roxmltree::Node<'_, '_>) -> bool {
+    node.ancestors().any(|a| a.attribute("transform").is_some())
+}
+
+fn is_out_of_viewbox(x1: f64, y1: f64, x2: f64, y2: f64, vb: ViewBox) -> bool {
+    const EPS: f64 = 1.0;
+    x1 < vb.min_x - EPS
+        || y1 < vb.min_y - EPS
+        || x2 > vb.min_x + vb.width + EPS
+        || y2 > vb.min_y + vb.height + EPS
+}
+
+fn parse_hex_or_css_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") || trimmed.starts_with("url(") {
+        return None;
+    }
+    Color::from_str(trimmed)
+        .ok()
+        .map(|c| (c.red, c.green, c.blue))
+}
+
+fn relative_luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    let ch = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+}
+
+fn contrast_ratio(c1: (u8, u8, u8), c2: (u8, u8, u8)) -> f64 {
+    let l1 = relative_luminance(c1);
+    let l2 = relative_luminance(c2);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 fn local_element_name(name: &str) -> &str {
@@ -377,5 +570,25 @@ mod tests {
                 .iter()
                 .any(|e| e.code == "disallowed_element" && e.element.as_deref() == Some("clipPath"))
         );
+    }
+
+    #[test]
+    fn reports_non_blocking_quality_warnings() {
+        let svg = r##"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <rect x="0" y="0" width="1280" height="720" fill="#111111"/>
+              <rect x="1200" y="20" width="200" height="100" fill="#333333"/>
+              <text x="80" y="100" font-size="9" fill="#222222">Tiny low contrast</text>
+              <text x="80" y="200" font-size="24" fill="#FFFFFF">Overlap A</text>
+              <text x="90" y="204" font-size="24" fill="#FFFFFF">Overlap B</text>
+            </svg>
+        "##;
+        let report = validate_svg(svg);
+        assert!(report.valid, "warnings must not fail validation");
+        let codes: Vec<&str> = report.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert!(codes.contains(&"canvas_overflow"));
+        assert!(codes.contains(&"small_font_size"));
+        assert!(codes.contains(&"low_contrast"));
+        assert!(codes.contains(&"text_overlap"));
     }
 }

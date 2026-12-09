@@ -145,6 +145,7 @@ pub struct UpsertSlideResponse {
     pub valid: bool,
     pub validation_status: String,
     pub validation_errors: Vec<String>,
+    pub validation_warnings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -321,6 +322,11 @@ impl RustPptxServer {
             .iter()
             .map(|err| format!("[{}] {}", err.code, err.message))
             .collect();
+        let warning_messages = report
+            .warnings
+            .iter()
+            .map(|warn| format!("[{}] {}", warn.code, warn.message))
+            .collect();
 
         Ok(Json(UpsertSlideResponse {
             slide_id: slide.id,
@@ -332,6 +338,7 @@ impl RustPptxServer {
             valid: report.valid,
             validation_status: revision.validation_status.as_str().to_string(),
             validation_errors: error_messages,
+            validation_warnings: warning_messages,
         }))
     }
 

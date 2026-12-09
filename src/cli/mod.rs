@@ -182,6 +182,7 @@ fn run_check(files: &[PathBuf], as_json: bool) -> Result<()> {
                     "valid": report.valid,
                     "view_box": report.view_box,
                     "errors": report.errors,
+                    "warnings": report.warnings,
                 })
             })
             .collect();
@@ -195,6 +196,9 @@ fn run_check(files: &[PathBuf], as_json: bool) -> Result<()> {
                 for err in &report.errors {
                     println!("  - [{}] {}", err.code, err.message);
                 }
+            }
+            for warn in &report.warnings {
+                println!("  ! [{}] {}", warn.code, warn.message);
             }
         }
     }

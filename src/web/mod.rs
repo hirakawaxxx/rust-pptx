@@ -44,6 +44,7 @@ pub struct UpsertSlideApiResponse {
     pub revision: SlideRevision,
     pub valid: bool,
     pub errors: Vec<ValidationError>,
+    pub warnings: Vec<ValidationError>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -252,6 +253,7 @@ async fn upsert_slide(
         revision: saved.revision,
         valid: report.valid,
         errors: report.errors,
+        warnings: report.warnings,
     })
     .into_response()
 }
