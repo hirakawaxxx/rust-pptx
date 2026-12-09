@@ -1,5 +1,9 @@
+pub mod validator;
+
 use anyhow::Result;
 use resvg::usvg::{Options, Tree};
+
+pub use validator::{ALLOWED_ELEMENTS, ValidationError, ValidationReport, ViewBox, validate_svg};
 
 /// Parses an SVG document using `resvg::usvg` to verify basic SVG support.
 pub fn parse_svg(svg: &str) -> Result<Tree> {
