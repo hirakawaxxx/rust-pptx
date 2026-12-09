@@ -45,7 +45,7 @@ pub enum Command {
 
 pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Serve { port } => crate::mcp::serve_http(port).await,
+        Command::Serve { port } => crate::mcp::serve_http(port, cli.db.as_deref()).await,
         Command::Build { output, input } => {
             if input.is_empty() {
                 crate::pptx::write_minimal_pptx_file(&output)?;

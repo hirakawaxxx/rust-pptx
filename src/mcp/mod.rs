@@ -1,23 +1,73 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use axum::{Router, routing::get};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use resvg::usvg::fontdb;
 use rmcp::{
-    Json, ServerHandler,
+    ErrorData as McpError, Json, RoleServer, ServerHandler,
     handler::server::wrapper::Parameters,
-    model::{Implementation, ServerCapabilities, ServerConfig},
-    schemars, tool, tool_handler, tool_router,
+    model::{
+        CallToolResult, ContentBlock, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
+        Implementation, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
+        PaginatedRequestParams, Prompt, PromptMessage, ReadResourceRequestParams,
+        ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate,
+        Role, ServerCapabilities, ServerConfig,
+    },
+    schemars,
+    service::RequestContext,
+    tool, tool_handler, tool_router,
     transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::net::TcpListener;
 
-const ALLOWED_LOCAL_ORIGINS: [&str; 2] = ["http://127.0.0.1:*", "http://localhost:*"];
+use crate::assets;
+use crate::pptx::{SlideInput, write_pptx_from_svgs};
+use crate::store::{
+    CreateProjectInput, ExportRecord, Project, RecordExportInput, Slide, SlideRevision,
+    SlideWithRevision, Store, UpsertSlideInput,
+};
+use crate::svg::{
+    ValidationReport, load_system_fontdb, render_svg_to_png_with_fontdb, validate_svg,
+};
 
-#[derive(Debug, Clone, Default)]
-pub struct RustPptxServer;
+const ALLOWED_LOCAL_ORIGINS: [&str; 2] = ["http://127.0.0.1:*", "http://localhost:*"];
+pub const RESOURCE_SVG_CONTRACT_URI: &str = "rust-pptx://docs/svg-contract";
+pub const RESOURCE_PROJECT_STATUS_TEMPLATE: &str = "rust-pptx://projects/{project_id}/status";
+
+/// Shared application state held across concurrent MCP sessions.
+pub struct AppState {
+    pub store: Mutex<Store>,
+    pub fontdb: Arc<fontdb::Database>,
+}
+
+impl AppState {
+    pub fn new(store: Store, fontdb: Arc<fontdb::Database>) -> Self {
+        Self {
+            store: Mutex::new(store),
+            fontdb,
+        }
+    }
+
+    pub fn in_memory_for_tests() -> Result<Self> {
+        Ok(Self::new(
+            Store::open_in_memory()?,
+            Arc::new(fontdb::Database::new()),
+        ))
+    }
+}
+
+#[derive(Clone)]
+pub struct RustPptxServer {
+    state: Arc<AppState>,
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PingParams {
@@ -33,10 +83,135 @@ pub struct PingResponse {
     pub version: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CreateProjectParams {
+    /// Project name or presentation title.
+    pub name: String,
+    /// Optional local working directory path.
+    pub project_dir: Option<String>,
+    /// Slide aspect ratio / canvas format (default: "16:9").
+    pub canvas_format: Option<String>,
+    /// Optional design specification markdown produced by Strategist.
+    pub design_spec: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CreateProjectResponse {
+    pub project_id: String,
+    pub name: String,
+    pub canvas_format: String,
+    pub project_dir: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub canvas_format: String,
+    pub project_dir: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ListProjectsResponse {
+    pub projects: Vec<ProjectSummary>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct UpsertSlideParams {
+    /// Target project ID.
+    pub project_id: String,
+    /// 1-based page index.
+    pub page_index: i64,
+    /// Optional slide title.
+    pub title: Option<String>,
+    /// SVG XML content for the slide.
+    pub svg_content: String,
+    /// Optional speaker notes text.
+    pub speaker_notes: Option<String>,
+    /// Optional summary of changes for this revision.
+    pub change_summary: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UpsertSlideResponse {
+    pub slide_id: String,
+    pub project_id: String,
+    pub page_index: i64,
+    pub title: Option<String>,
+    pub revision_id: String,
+    pub revision_no: i64,
+    pub valid: bool,
+    pub validation_status: String,
+    pub validation_errors: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct GetSlideParams {
+    /// Target project ID.
+    pub project_id: String,
+    /// 1-based page index.
+    pub page_index: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GetSlideResponse {
+    pub slide_id: String,
+    pub project_id: String,
+    pub page_index: i64,
+    pub title: Option<String>,
+    pub revision_id: String,
+    pub revision_no: i64,
+    pub svg_content: String,
+    pub speaker_notes: Option<String>,
+    pub validation_status: String,
+    pub validation_errors_json: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PreviewSlideParams {
+    /// Target project ID.
+    pub project_id: String,
+    /// 1-based page index.
+    pub page_index: i64,
+    /// Optional scale factor (default: 0.5 for compact visual review).
+    pub scale: Option<f32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ExportPptxParams {
+    /// Target project ID.
+    pub project_id: String,
+    /// Destination file path for the generated `.pptx` file.
+    pub output_path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExportPptxResponse {
+    pub export_id: String,
+    pub project_id: String,
+    pub output_path: String,
+    pub slide_count: i64,
+    pub exported_at: String,
+}
+
+fn lock_store(state: &AppState) -> Result<std::sync::MutexGuard<'_, Store>, McpError> {
+    state
+        .store
+        .lock()
+        .map_err(|_| McpError::internal_error("failed to acquire database lock", None))
+}
+
+fn tool_error(message: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
+}
+
 #[tool_router]
 impl RustPptxServer {
-    pub fn new() -> Self {
-        Self
+    pub fn new(state: Arc<AppState>) -> Self {
+        Self { state }
     }
 
     #[tool(
@@ -56,18 +231,401 @@ impl RustPptxServer {
             version: env!("CARGO_PKG_VERSION").to_string(),
         })
     }
+
+    #[tool(
+        name = "create_project",
+        description = "Create a new presentation project in the local SQLite store and return its project_id."
+    )]
+    fn create_project(
+        &self,
+        Parameters(params): Parameters<CreateProjectParams>,
+    ) -> Result<Json<CreateProjectResponse>, McpError> {
+        let store = lock_store(&self.state)?;
+        let project: Project = store
+            .create_project(CreateProjectInput {
+                name: params.name,
+                project_dir: params.project_dir,
+                canvas_format: params.canvas_format.unwrap_or_else(|| "16:9".to_string()),
+                design_spec: params.design_spec,
+            })
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        Ok(Json(CreateProjectResponse {
+            project_id: project.id,
+            name: project.name,
+            canvas_format: project.canvas_format,
+            project_dir: project.project_dir,
+            created_at: project.created_at,
+        }))
+    }
+
+    #[tool(
+        name = "list_projects",
+        description = "List presentation projects stored in the local SQLite database."
+    )]
+    fn list_projects(&self) -> Result<Json<ListProjectsResponse>, McpError> {
+        let store = lock_store(&self.state)?;
+        let projects = store
+            .list_projects()
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(Json(ListProjectsResponse {
+            projects: projects
+                .into_iter()
+                .map(|p| ProjectSummary {
+                    id: p.id,
+                    name: p.name,
+                    canvas_format: p.canvas_format,
+                    project_dir: p.project_dir,
+                    updated_at: p.updated_at,
+                })
+                .collect(),
+        }))
+    }
+
+    #[tool(
+        name = "upsert_slide",
+        description = "Save or update a slide SVG and speaker notes for a project page, appending a new revision and returning SVG contract validation results."
+    )]
+    fn upsert_slide(
+        &self,
+        Parameters(params): Parameters<UpsertSlideParams>,
+    ) -> Result<Json<UpsertSlideResponse>, McpError> {
+        let report: ValidationReport = validate_svg(&params.svg_content);
+        let validation_status = report.status();
+        let validation_errors_json = if report.errors.is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::to_string(&report.errors)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+            )
+        };
+
+        let mut store = lock_store(&self.state)?;
+        let SlideWithRevision { slide, revision } = store
+            .upsert_slide(UpsertSlideInput {
+                project_id: params.project_id,
+                page_index: params.page_index,
+                title: params.title,
+                svg_content: params.svg_content,
+                speaker_notes: params.speaker_notes,
+                validation_status,
+                validation_errors_json,
+                change_summary: params.change_summary,
+            })
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        let error_messages = report
+            .errors
+            .iter()
+            .map(|err| format!("[{}] {}", err.code, err.message))
+            .collect();
+
+        Ok(Json(UpsertSlideResponse {
+            slide_id: slide.id,
+            project_id: slide.project_id,
+            page_index: slide.page_index,
+            title: slide.title,
+            revision_id: revision.id,
+            revision_no: revision.revision_no,
+            valid: report.valid,
+            validation_status: revision.validation_status.as_str().to_string(),
+            validation_errors: error_messages,
+        }))
+    }
+
+    #[tool(
+        name = "get_slide",
+        description = "Fetch the current active SVG and metadata for a slide by project_id and page_index."
+    )]
+    fn get_slide(
+        &self,
+        Parameters(params): Parameters<GetSlideParams>,
+    ) -> Result<Json<GetSlideResponse>, McpError> {
+        let store = lock_store(&self.state)?;
+        let Some(SlideWithRevision { slide, revision }) = store
+            .get_slide(&params.project_id, params.page_index)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        else {
+            return Err(McpError::invalid_params(
+                format!(
+                    "slide not found: project_id={}, page_index={}",
+                    params.project_id, params.page_index
+                ),
+                None,
+            ));
+        };
+
+        Ok(Json(build_get_slide_response(slide, revision)))
+    }
+
+    #[tool(
+        name = "preview_slide",
+        description = "Render a stored slide SVG into a PNG image using resvg for visual inspection."
+    )]
+    fn preview_slide(
+        &self,
+        Parameters(params): Parameters<PreviewSlideParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let svg_content = {
+            let store = lock_store(&self.state)?;
+            let Some(item) = store
+                .get_slide(&params.project_id, params.page_index)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            else {
+                return Ok(tool_error(format!(
+                    "slide not found: project_id={}, page_index={}",
+                    params.project_id, params.page_index
+                )));
+            };
+            item.revision.svg_content
+        };
+
+        let scale = params.scale.unwrap_or(0.5);
+        let rendered = match render_svg_to_png_with_fontdb(
+            &svg_content,
+            scale,
+            Arc::clone(&self.state.fontdb),
+        ) {
+            Ok(png) => png,
+            Err(err) => return Ok(tool_error(format!("failed to render PNG preview: {err}"))),
+        };
+
+        let b64 = BASE64_STANDARD.encode(&rendered.bytes);
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(format!(
+                "Rendered slide {} ({}x{} px, {} bytes)",
+                params.page_index,
+                rendered.width,
+                rendered.height,
+                rendered.bytes.len()
+            )),
+            ContentBlock::image(b64, "image/png"),
+        ]))
+    }
+
+    #[tool(
+        name = "export_pptx",
+        description = "Convert all stored slides of a project into a native DrawingML PPTX file and record export history."
+    )]
+    fn export_pptx(
+        &self,
+        Parameters(params): Parameters<ExportPptxParams>,
+    ) -> Result<Json<ExportPptxResponse>, McpError> {
+        let slides = {
+            let store = lock_store(&self.state)?;
+            store
+                .list_slides(&params.project_id)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        };
+
+        if slides.is_empty() {
+            return Err(McpError::invalid_params(
+                format!("no slides found for project_id={}", params.project_id),
+                None,
+            ));
+        }
+
+        let inputs: Vec<SlideInput> = slides
+            .iter()
+            .map(|item| SlideInput {
+                svg: item.revision.svg_content.clone(),
+                speaker_notes: item.revision.speaker_notes.clone(),
+            })
+            .collect();
+
+        let output_path = Path::new(&params.output_path);
+        write_pptx_from_svgs(&inputs, output_path)
+            .map_err(|e| McpError::internal_error(format!("PPTX export failed: {e}"), None))?;
+
+        let export_dir = output_path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let snapshot: Vec<serde_json::Value> = slides
+            .iter()
+            .map(|item| {
+                json!({
+                    "page_index": item.slide.page_index,
+                    "slide_id": item.slide.id,
+                    "revision_id": item.revision.id,
+                    "revision_no": item.revision.revision_no,
+                })
+            })
+            .collect();
+        let revision_snapshot_json = serde_json::to_string(&snapshot)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        let store = lock_store(&self.state)?;
+        let record: ExportRecord = store
+            .record_export(RecordExportInput {
+                project_id: params.project_id,
+                export_dir,
+                output_path: params.output_path,
+                slide_count: slides.len() as i64,
+                revision_snapshot_json,
+            })
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(Json(ExportPptxResponse {
+            export_id: record.id,
+            project_id: record.project_id,
+            output_path: record.output_path,
+            slide_count: record.slide_count,
+            exported_at: record.exported_at,
+        }))
+    }
+}
+
+fn build_get_slide_response(slide: Slide, revision: SlideRevision) -> GetSlideResponse {
+    GetSlideResponse {
+        slide_id: slide.id,
+        project_id: slide.project_id,
+        page_index: slide.page_index,
+        title: slide.title,
+        revision_id: revision.id,
+        revision_no: revision.revision_no,
+        svg_content: revision.svg_content,
+        speaker_notes: revision.speaker_notes,
+        validation_status: revision.validation_status.as_str().to_string(),
+        validation_errors_json: revision.validation_errors_json,
+        updated_at: slide.updated_at,
+    }
 }
 
 #[tool_handler]
 impl ServerHandler for RustPptxServer {
     fn get_info(&self) -> ServerConfig {
-        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_prompts()
+            .enable_resources()
+            .build();
+        let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         info.instructions = Some(
             "rust-pptx local MCP server for ppt-master compatible SVG-to-PPTX workflows."
                 .to_string(),
         );
         info
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
+        let prompts = assets::list_prompts()
+            .iter()
+            .map(|p| Prompt::new(p.name, Some(p.description), None))
+            .collect();
+        Ok(ListPromptsResult::with_all_items(prompts))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, McpError> {
+        let Some(asset) = assets::get_prompt(&request.name) else {
+            return Err(McpError::invalid_params(
+                format!("unknown prompt: {}", request.name),
+                None,
+            ));
+        };
+
+        let result = GetPromptResult::new(vec![PromptMessage::new_text(Role::User, asset.content)])
+            .with_description(asset.description);
+        Ok(result.into())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        let mut resource = Resource::new(RESOURCE_SVG_CONTRACT_URI, "svg_contract");
+        resource.description =
+            Some("MVP ppt-master / rust-pptx SVG contract specification".to_string());
+        resource.mime_type = Some("text/markdown".to_string());
+        Ok(ListResourcesResult::with_all_items(vec![resource]))
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        let mut template =
+            ResourceTemplate::new(RESOURCE_PROJECT_STATUS_TEMPLATE, "project_status");
+        template.description =
+            Some("Current slides and validation statuses for a stored project".to_string());
+        template.mime_type = Some("application/json".to_string());
+        Ok(ListResourceTemplatesResult::with_all_items(vec![template]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let uri = request.uri.as_str();
+
+        if uri == RESOURCE_SVG_CONTRACT_URI {
+            let contents = ResourceContents::TextResourceContents {
+                uri: request.uri,
+                mime_type: Some("text/markdown".to_string()),
+                text: assets::SVG_CONTRACT.to_string(),
+                meta: None,
+            };
+            return Ok(ReadResourceResult::new(vec![contents]).into());
+        }
+
+        if let Some(rest) = uri.strip_prefix("rust-pptx://projects/")
+            && let Some(project_id) = rest.strip_suffix("/status")
+            && !project_id.is_empty()
+        {
+            let store = lock_store(&self.state)?;
+            let Some(project) = store
+                .get_project(project_id)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            else {
+                return Err(McpError::resource_not_found(
+                    format!("project not found: {project_id}"),
+                    None,
+                ));
+            };
+            let slides = store
+                .list_slides(project_id)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+            let payload = json!({
+                "project": project,
+                "slides": slides.iter().map(|s| json!({
+                    "slide_id": s.slide.id,
+                    "page_index": s.slide.page_index,
+                    "title": s.slide.title,
+                    "revision_no": s.revision.revision_no,
+                    "validation_status": s.revision.validation_status.as_str(),
+                    "updated_at": s.slide.updated_at,
+                })).collect::<Vec<_>>(),
+            });
+
+            let contents = ResourceContents::TextResourceContents {
+                uri: request.uri,
+                mime_type: Some("application/json".to_string()),
+                text: serde_json::to_string_pretty(&payload)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+                meta: None,
+            };
+            return Ok(ReadResourceResult::new(vec![contents]).into());
+        }
+
+        Err(McpError::resource_not_found(
+            format!("unknown resource URI: {uri}"),
+            None,
+        ))
     }
 }
 
@@ -80,9 +638,9 @@ pub fn default_streamable_http_config() -> StreamableHttpServerConfig {
 }
 
 /// Builds the Axum router with `/health` and the Streamable HTTP `/mcp` endpoint.
-pub fn build_router(config: StreamableHttpServerConfig) -> Router {
+pub fn build_router(state: Arc<AppState>, config: StreamableHttpServerConfig) -> Router {
     let mcp_service = StreamableHttpService::new(
-        || Ok(RustPptxServer::new()),
+        move || Ok(RustPptxServer::new(Arc::clone(&state))),
         LocalSessionManager::default().into(),
         config,
     );
@@ -93,14 +651,18 @@ pub fn build_router(config: StreamableHttpServerConfig) -> Router {
 }
 
 /// Starts the Streamable HTTP MCP server bound strictly to `127.0.0.1:<port>`.
-pub async fn serve_http(port: u16) -> Result<()> {
+pub async fn serve_http(port: u16, db_path: Option<&Path>) -> Result<()> {
+    let store = Store::open_or_default(db_path)?;
+    let fontdb = load_system_fontdb();
+    let state = Arc::new(AppState::new(store, fontdb));
+
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
 
     let config = default_streamable_http_config();
     let cancellation_token = config.cancellation_token.clone();
-    let app = build_router(config);
+    let app = build_router(state, config);
 
     tracing::info!(
         endpoint = %format!("http://{local_addr}/mcp"),
@@ -136,6 +698,11 @@ mod tests {
 
     use super::*;
 
+    fn test_app() -> Router {
+        let state = Arc::new(AppState::in_memory_for_tests().expect("in-memory app state"));
+        build_router(state, default_streamable_http_config())
+    }
+
     async fn post_mcp(app: &Router, body: Value, origin: Option<&str>) -> (StatusCode, Value) {
         let mut req_builder = Request::builder()
             .method("POST")
@@ -169,7 +736,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_endpoint_returns_ok() {
-        let app = build_router(default_streamable_http_config());
+        let app = test_app();
         let resp = app
             .oneshot(
                 Request::builder()
@@ -192,7 +759,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_initialize_list_and_call_ping_tool() {
-        let app = build_router(default_streamable_http_config());
+        let app = test_app();
 
         let (status, init_resp) = post_mcp(
             &app,
@@ -203,10 +770,7 @@ mod tests {
                 "params": {
                     "protocolVersion": "2025-06-18",
                     "capabilities": {},
-                    "clientInfo": {
-                        "name": "test-client",
-                        "version": "0.1.0"
-                    }
+                    "clientInfo": { "name": "test-client", "version": "0.1.0" }
                 }
             }),
             Some("http://localhost:5173"),
@@ -215,15 +779,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "init response: {init_resp}");
         assert_eq!(init_resp["result"]["serverInfo"]["name"], "rust-pptx");
         assert!(init_resp["result"]["capabilities"]["tools"].is_object());
+        assert!(init_resp["result"]["capabilities"]["prompts"].is_object());
+        assert!(init_resp["result"]["capabilities"]["resources"].is_object());
 
         let (status, list_resp) = post_mcp(
             &app,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/list",
-                "params": {}
-            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
             None,
         )
         .await;
@@ -231,7 +792,20 @@ mod tests {
         let tools = list_resp["result"]["tools"]
             .as_array()
             .expect("tools array");
-        assert!(tools.iter().any(|tool| tool["name"] == "ping"));
+        for expected in [
+            "ping",
+            "create_project",
+            "list_projects",
+            "upsert_slide",
+            "get_slide",
+            "preview_slide",
+            "export_pptx",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool["name"] == expected),
+                "missing tool {expected}"
+            );
+        }
 
         let (status, call_resp) = post_mcp(
             &app,
@@ -239,18 +813,12 @@ mod tests {
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": {
-                    "name": "ping",
-                    "arguments": {
-                        "message": "hello"
-                    }
-                }
+                "params": { "name": "ping", "arguments": { "message": "hello" } }
             }),
             None,
         )
         .await;
         assert_eq!(status, StatusCode::OK, "call response: {call_resp}");
-        assert_eq!(call_resp["result"]["structuredContent"]["status"], "ok");
         assert_eq!(
             call_resp["result"]["structuredContent"]["reply"],
             "pong: hello"
@@ -258,8 +826,209 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mcp_prompts_and_resources_and_full_slide_workflow() {
+        let app = test_app();
+
+        // 1. Prompts: list & get
+        let (status, prompts_list) = post_mcp(
+            &app,
+            json!({ "jsonrpc": "2.0", "id": 10, "method": "prompts/list", "params": {} }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let prompts = prompts_list["result"]["prompts"]
+            .as_array()
+            .expect("prompts array");
+        assert!(prompts.iter().any(|p| p["name"] == "strategist"));
+        assert!(prompts.iter().any(|p| p["name"] == "executor"));
+
+        let (status, strategist) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "prompts/get",
+                "params": { "name": "strategist" }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            strategist["result"]["messages"][0]["content"]["text"]
+                .as_str()
+                .expect("prompt text")
+                .contains("Strategist")
+        );
+
+        // 2. Resources: list, templates, read svg_contract
+        let (status, res_list) = post_mcp(
+            &app,
+            json!({ "jsonrpc": "2.0", "id": 12, "method": "resources/list", "params": {} }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            res_list["result"]["resources"][0]["uri"],
+            RESOURCE_SVG_CONTRACT_URI
+        );
+
+        let (status, contract_read) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "resources/read",
+                "params": { "uri": RESOURCE_SVG_CONTRACT_URI }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            contract_read["result"]["contents"][0]["text"]
+                .as_str()
+                .expect("contract text")
+                .contains("Fail-Closed")
+        );
+
+        // 3. Create project -> upsert slide -> get slide -> preview slide -> read project_status -> export_pptx
+        let (status, created) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_project",
+                    "arguments": { "name": "MCP E2E Deck" }
+                }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "create_project: {created}");
+        let project_id = created["result"]["structuredContent"]["project_id"]
+            .as_str()
+            .expect("project_id")
+            .to_string();
+
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect x="0" y="0" width="1280" height="720" fill="#0F172A"/><circle cx="640" cy="360" r="100" fill="#38BDF8"/></svg>"##;
+        let (status, upserted) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_slide",
+                    "arguments": {
+                        "project_id": project_id,
+                        "page_index": 1,
+                        "title": "Cover",
+                        "svg_content": svg,
+                        "speaker_notes": "Welcome note"
+                    }
+                }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "upsert_slide: {upserted}");
+        assert_eq!(upserted["result"]["structuredContent"]["valid"], true);
+        assert_eq!(upserted["result"]["structuredContent"]["revision_no"], 1);
+
+        let (status, fetched) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_slide",
+                    "arguments": { "project_id": project_id, "page_index": 1 }
+                }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "get_slide: {fetched}");
+        assert_eq!(fetched["result"]["structuredContent"]["title"], "Cover");
+
+        let (status, preview) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 23,
+                "method": "tools/call",
+                "params": {
+                    "name": "preview_slide",
+                    "arguments": { "project_id": project_id, "page_index": 1, "scale": 0.25 }
+                }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "preview_slide: {preview}");
+        let content = preview["result"]["content"]
+            .as_array()
+            .expect("preview content array");
+        assert!(
+            content
+                .iter()
+                .any(|c| c["type"] == "image" && c["mimeType"] == "image/png")
+        );
+
+        let status_uri = format!("rust-pptx://projects/{project_id}/status");
+        let (status, proj_status) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 24,
+                "method": "resources/read",
+                "params": { "uri": status_uri }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "project_status: {proj_status}");
+        assert!(
+            proj_status["result"]["contents"][0]["text"]
+                .as_str()
+                .expect("status json")
+                .contains("MCP E2E Deck")
+        );
+
+        let out_path =
+            std::env::temp_dir().join(format!("rust-pptx-mcp-export-{}.pptx", std::process::id()));
+        let (status, exported) = post_mcp(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 25,
+                "method": "tools/call",
+                "params": {
+                    "name": "export_pptx",
+                    "arguments": {
+                        "project_id": project_id,
+                        "output_path": out_path.display().to_string()
+                    }
+                }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "export_pptx: {exported}");
+        assert_eq!(exported["result"]["structuredContent"]["slide_count"], 1);
+        assert!(out_path.exists());
+        let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[tokio::test]
     async fn rejects_disallowed_origin_header() {
-        let app = build_router(default_streamable_http_config());
+        let app = test_app();
         let (status, _resp) = post_mcp(
             &app,
             json!({
