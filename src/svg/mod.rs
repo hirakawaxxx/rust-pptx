@@ -1,8 +1,13 @@
+pub mod preview;
 pub mod validator;
 
 use anyhow::Result;
 use resvg::usvg::{Options, Tree};
 
+pub use preview::{
+    RenderOptions, RenderedPng, load_system_fontdb, render_svg_to_png,
+    render_svg_to_png_with_fontdb,
+};
 pub use validator::{ALLOWED_ELEMENTS, ValidationError, ValidationReport, ViewBox, validate_svg};
 
 /// Parses an SVG document using `resvg::usvg` to verify basic SVG support.
