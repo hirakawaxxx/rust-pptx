@@ -1,4 +1,11 @@
+pub mod crud;
 pub mod migrations;
+pub mod models;
+
+pub use models::{
+    CreateProjectInput, ExportRecord, Project, RecordExportInput, Slide, SlideRevision,
+    SlideWithRevision, UpsertSlideInput, ValidationStatus,
+};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
