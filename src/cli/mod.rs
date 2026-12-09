@@ -31,6 +31,9 @@ pub enum Command {
         /// Output path for the generated PPTX file
         #[arg(short, long)]
         output: PathBuf,
+        /// Input SVG files (when omitted, generates a single blank 16:9 slide)
+        #[arg(short, long)]
+        input: Vec<PathBuf>,
     },
     /// Validate an SVG file against the ppt-master contract
     Check,
@@ -43,9 +46,34 @@ pub enum Command {
 pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Serve { port } => crate::mcp::serve_http(port).await,
-        Command::Build { output } => {
-            crate::pptx::write_minimal_pptx_file(&output)?;
-            tracing::info!(path = %output.display(), "wrote minimal PPTX file");
+        Command::Build { output, input } => {
+            if input.is_empty() {
+                crate::pptx::write_minimal_pptx_file(&output)?;
+                tracing::info!(path = %output.display(), "wrote minimal PPTX file");
+            } else {
+                let mut slides = Vec::with_capacity(input.len());
+                for svg_path in &input {
+                    let svg = std::fs::read_to_string(svg_path)?;
+                    let report = crate::svg::validate_svg(&svg);
+                    if !report.valid {
+                        bail!(
+                            "SVG validation failed for {}: {:?}",
+                            svg_path.display(),
+                            report.errors
+                        );
+                    }
+                    slides.push(crate::pptx::SlideInput {
+                        svg,
+                        speaker_notes: None,
+                    });
+                }
+                crate::pptx::write_pptx_from_svgs(&slides, &output)?;
+                tracing::info!(
+                    path = %output.display(),
+                    slides = slides.len(),
+                    "wrote PPTX file from SVG inputs"
+                );
+            }
             Ok(())
         }
         Command::Check => bail!("`check` is not implemented yet"),

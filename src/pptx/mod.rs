@@ -1,12 +1,16 @@
+pub mod drawingml;
+
 use std::fs::File;
 use std::io::{Cursor, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, Event};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+pub use drawingml::svg_to_slide_xml;
 
 /// Standard 16:9 slide width in EMU (1280px * 9525 EMU/px).
 pub const SLIDE_WIDTH_16_9_EMU: u64 = 12_192_000;
@@ -17,11 +21,15 @@ pub const NOTES_WIDTH_EMU: u64 = 6_858_000;
 /// Standard notes slide height in EMU (10 in).
 pub const NOTES_HEIGHT_EMU: u64 = 9_144_000;
 
-const NS_CONTENT_TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
-const NS_PACKAGE_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const NS_DRAWINGML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const NS_DOC_RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const NS_PRESENTATIONML: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+pub(crate) const NS_CONTENT_TYPES: &str =
+    "http://schemas.openxmlformats.org/package/2006/content-types";
+pub(crate) const NS_PACKAGE_RELS: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships";
+pub(crate) const NS_DRAWINGML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(crate) const NS_DOC_RELS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(crate) const NS_PRESENTATIONML: &str =
+    "http://schemas.openxmlformats.org/presentationml/2006/main";
 
 const REL_OFFICE_DOCUMENT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
@@ -42,15 +50,52 @@ const REL_VIEW_PROPS: &str =
 const REL_TABLE_STYLES: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles";
 
+/// Slide payload used to build a multi-slide PPTX deck.
+#[derive(Debug, Clone)]
+pub struct SlideInput {
+    pub svg: String,
+    pub speaker_notes: Option<String>,
+}
+
 /// Builds a minimal valid 16:9 PPTX archive containing a single blank slide.
 pub fn build_minimal_pptx_bytes() -> Result<Vec<u8>> {
     let mut cursor = Cursor::new(Vec::new());
-    write_minimal_pptx(&mut cursor)?;
+    let slides = vec![blank_slide_xml()?];
+    write_pptx_with_slide_xmls(&mut cursor, &slides)?;
     Ok(cursor.into_inner())
 }
 
 /// Writes a minimal valid 16:9 PPTX archive containing a single blank slide to `output_path`.
 pub fn write_minimal_pptx_file(output_path: &Path) -> Result<()> {
+    let bytes = build_minimal_pptx_bytes()?;
+    write_bytes_to_file(output_path, &bytes)
+}
+
+/// Converts one or more SVG slides into a 16:9 PPTX archive with native DrawingML shapes.
+pub fn build_pptx_from_svgs(slides: &[SlideInput]) -> Result<Vec<u8>> {
+    if slides.is_empty() {
+        bail!("at least one slide is required to build a PPTX");
+    }
+
+    let mut slide_xmls = Vec::with_capacity(slides.len());
+    for (idx, slide) in slides.iter().enumerate() {
+        let xml = svg_to_slide_xml(&slide.svg)
+            .with_context(|| format!("failed to convert slide {} SVG to DrawingML", idx + 1))?;
+        slide_xmls.push(xml);
+    }
+
+    let mut cursor = Cursor::new(Vec::new());
+    write_pptx_with_slide_xmls(&mut cursor, &slide_xmls)?;
+    Ok(cursor.into_inner())
+}
+
+/// Converts SVG slides to a 16:9 PPTX file and writes it to `output_path`.
+pub fn write_pptx_from_svgs(slides: &[SlideInput], output_path: &Path) -> Result<()> {
+    let bytes = build_pptx_from_svgs(slides)?;
+    write_bytes_to_file(output_path, &bytes)
+}
+
+fn write_bytes_to_file(output_path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = output_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -60,48 +105,84 @@ pub fn write_minimal_pptx_file(output_path: &Path) -> Result<()> {
 
     let mut file = File::create(output_path)
         .with_context(|| format!("failed to create PPTX file: {}", output_path.display()))?;
-    write_minimal_pptx(&mut file)?;
+    file.write_all(bytes)?;
     file.flush()?;
     Ok(())
 }
 
-fn write_minimal_pptx<W: Write + std::io::Seek>(writer: W) -> Result<()> {
+fn write_pptx_with_slide_xmls<W: Write + std::io::Seek>(
+    writer: W,
+    slide_xmls: &[Vec<u8>],
+) -> Result<()> {
+    let slide_count = slide_xmls.len();
     let mut zip = ZipWriter::new(writer);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    let entries: Vec<(&str, Vec<u8>)> = vec![
-        ("[Content_Types].xml", content_types_xml()?),
-        ("_rels/.rels", root_rels_xml()?),
-        ("docProps/core.xml", core_props_xml().into_bytes()),
-        ("docProps/app.xml", app_props_xml().into_bytes()),
-        ("ppt/presentation.xml", presentation_xml()?),
-        ("ppt/_rels/presentation.xml.rels", presentation_rels_xml()?),
-        ("ppt/presProps.xml", pres_props_xml().into_bytes()),
-        ("ppt/viewProps.xml", view_props_xml().into_bytes()),
-        ("ppt/tableStyles.xml", table_styles_xml().into_bytes()),
-        ("ppt/theme/theme1.xml", theme_xml().into_bytes()),
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
         (
-            "ppt/slideMasters/slideMaster1.xml",
+            "[Content_Types].xml".to_string(),
+            content_types_xml(slide_count)?,
+        ),
+        ("_rels/.rels".to_string(), root_rels_xml()?),
+        (
+            "docProps/core.xml".to_string(),
+            core_props_xml().into_bytes(),
+        ),
+        (
+            "docProps/app.xml".to_string(),
+            app_props_xml(slide_count).into_bytes(),
+        ),
+        (
+            "ppt/presentation.xml".to_string(),
+            presentation_xml(slide_count)?,
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels".to_string(),
+            presentation_rels_xml(slide_count)?,
+        ),
+        (
+            "ppt/presProps.xml".to_string(),
+            pres_props_xml().into_bytes(),
+        ),
+        (
+            "ppt/viewProps.xml".to_string(),
+            view_props_xml().into_bytes(),
+        ),
+        (
+            "ppt/tableStyles.xml".to_string(),
+            table_styles_xml().into_bytes(),
+        ),
+        ("ppt/theme/theme1.xml".to_string(), theme_xml().into_bytes()),
+        (
+            "ppt/slideMasters/slideMaster1.xml".to_string(),
             slide_master_xml().into_bytes(),
         ),
         (
-            "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+            "ppt/slideMasters/_rels/slideMaster1.xml.rels".to_string(),
             slide_master_rels_xml()?,
         ),
         (
-            "ppt/slideLayouts/slideLayout1.xml",
+            "ppt/slideLayouts/slideLayout1.xml".to_string(),
             slide_layout_xml().into_bytes(),
         ),
         (
-            "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+            "ppt/slideLayouts/_rels/slideLayout1.xml.rels".to_string(),
             slide_layout_rels_xml()?,
         ),
-        ("ppt/slides/slide1.xml", blank_slide_xml()?),
-        ("ppt/slides/_rels/slide1.xml.rels", slide_rels_xml()?),
     ];
 
+    let slide_rel = slide_rels_xml()?;
+    for (idx, slide_xml) in slide_xmls.iter().enumerate() {
+        let num = idx + 1;
+        entries.push((format!("ppt/slides/slide{num}.xml"), slide_xml.clone()));
+        entries.push((
+            format!("ppt/slides/_rels/slide{num}.xml.rels"),
+            slide_rel.clone(),
+        ));
+    }
+
     for (path, content) in entries {
-        zip.start_file(path, options)
+        zip.start_file(&path, options)
             .with_context(|| format!("failed to start zip entry {path}"))?;
         zip.write_all(&content)
             .with_context(|| format!("failed to write zip entry {path}"))?;
@@ -141,7 +222,7 @@ fn write_relationships(rels: &[(&str, &str, &str)]) -> Result<Vec<u8>> {
     Ok(writer.into_inner().into_inner())
 }
 
-fn content_types_xml() -> Result<Vec<u8>> {
+fn content_types_xml(slide_count: usize) -> Result<Vec<u8>> {
     let mut writer = new_xml_writer()?;
 
     let mut types = BytesStart::new("Types");
@@ -161,50 +242,55 @@ fn content_types_xml() -> Result<Vec<u8>> {
         writer.write_event(Event::Empty(el))?;
     }
 
-    for (part_name, content_type) in [
+    let mut overrides: Vec<(String, &'static str)> = vec![
         (
-            "/ppt/presentation.xml",
+            "/ppt/presentation.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
         ),
         (
-            "/ppt/slideMasters/slideMaster1.xml",
+            "/ppt/slideMasters/slideMaster1.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml",
         ),
         (
-            "/ppt/slideLayouts/slideLayout1.xml",
+            "/ppt/slideLayouts/slideLayout1.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
         ),
         (
-            "/ppt/slides/slide1.xml",
-            "application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
-        ),
-        (
-            "/ppt/theme/theme1.xml",
+            "/ppt/theme/theme1.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.theme+xml",
         ),
         (
-            "/ppt/presProps.xml",
+            "/ppt/presProps.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.presentationml.presProps+xml",
         ),
         (
-            "/ppt/viewProps.xml",
+            "/ppt/viewProps.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml",
         ),
         (
-            "/ppt/tableStyles.xml",
+            "/ppt/tableStyles.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml",
         ),
         (
-            "/docProps/core.xml",
+            "/docProps/core.xml".to_string(),
             "application/vnd.openxmlformats-package.core-properties+xml",
         ),
         (
-            "/docProps/app.xml",
+            "/docProps/app.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.extended-properties+xml",
         ),
-    ] {
+    ];
+
+    for i in 1..=slide_count {
+        overrides.push((
+            format!("/ppt/slides/slide{i}.xml"),
+            "application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
+        ));
+    }
+
+    for (part_name, content_type) in overrides {
         let mut el = BytesStart::new("Override");
-        el.push_attribute(("PartName", part_name));
+        el.push_attribute(("PartName", part_name.as_str()));
         el.push_attribute(("ContentType", content_type));
         writer.write_event(Event::Empty(el))?;
     }
@@ -221,15 +307,48 @@ fn root_rels_xml() -> Result<Vec<u8>> {
     ])
 }
 
-fn presentation_rels_xml() -> Result<Vec<u8>> {
-    write_relationships(&[
-        ("rId1", REL_SLIDE_MASTER, "slideMasters/slideMaster1.xml"),
-        ("rId2", REL_SLIDE, "slides/slide1.xml"),
-        ("rId3", REL_THEME, "theme/theme1.xml"),
-        ("rId4", REL_PRES_PROPS, "presProps.xml"),
-        ("rId5", REL_VIEW_PROPS, "viewProps.xml"),
-        ("rId6", REL_TABLE_STYLES, "tableStyles.xml"),
-    ])
+fn presentation_rels_xml(slide_count: usize) -> Result<Vec<u8>> {
+    let mut owned_rels: Vec<(String, &'static str, String)> = vec![
+        (
+            "rId1".to_string(),
+            REL_SLIDE_MASTER,
+            "slideMasters/slideMaster1.xml".to_string(),
+        ),
+        (
+            "rId2".to_string(),
+            REL_THEME,
+            "theme/theme1.xml".to_string(),
+        ),
+        (
+            "rId3".to_string(),
+            REL_PRES_PROPS,
+            "presProps.xml".to_string(),
+        ),
+        (
+            "rId4".to_string(),
+            REL_VIEW_PROPS,
+            "viewProps.xml".to_string(),
+        ),
+        (
+            "rId5".to_string(),
+            REL_TABLE_STYLES,
+            "tableStyles.xml".to_string(),
+        ),
+    ];
+
+    for i in 1..=slide_count {
+        owned_rels.push((
+            format!("rId{}", 5 + i),
+            REL_SLIDE,
+            format!("slides/slide{i}.xml"),
+        ));
+    }
+
+    let borrowed: Vec<(&str, &str, &str)> = owned_rels
+        .iter()
+        .map(|(id, rel_type, target)| (id.as_str(), *rel_type, target.as_str()))
+        .collect();
+    write_relationships(&borrowed)
 }
 
 fn slide_master_rels_xml() -> Result<Vec<u8>> {
@@ -247,7 +366,7 @@ fn slide_rels_xml() -> Result<Vec<u8>> {
     write_relationships(&[("rId1", REL_SLIDE_LAYOUT, "../slideLayouts/slideLayout1.xml")])
 }
 
-fn presentation_xml() -> Result<Vec<u8>> {
+fn presentation_xml(slide_count: usize) -> Result<Vec<u8>> {
     let mut writer = new_xml_writer()?;
 
     let mut pres = BytesStart::new("p:presentation");
@@ -265,10 +384,14 @@ fn presentation_xml() -> Result<Vec<u8>> {
     writer.write_event(Event::End(BytesEnd::new("p:sldMasterIdLst")))?;
 
     writer.write_event(Event::Start(BytesStart::new("p:sldIdLst")))?;
-    let mut slide_id = BytesStart::new("p:sldId");
-    slide_id.push_attribute(("id", "256"));
-    slide_id.push_attribute(("r:id", "rId2"));
-    writer.write_event(Event::Empty(slide_id))?;
+    for i in 1..=slide_count {
+        let id_str = (255 + i).to_string();
+        let rid_str = format!("rId{}", 5 + i);
+        let mut slide_id = BytesStart::new("p:sldId");
+        slide_id.push_attribute(("id", id_str.as_str()));
+        slide_id.push_attribute(("r:id", rid_str.as_str()));
+        writer.write_event(Event::Empty(slide_id))?;
+    }
     writer.write_event(Event::End(BytesEnd::new("p:sldIdLst")))?;
 
     let cx = SLIDE_WIDTH_16_9_EMU.to_string();
@@ -291,66 +414,19 @@ fn presentation_xml() -> Result<Vec<u8>> {
 }
 
 fn blank_slide_xml() -> Result<Vec<u8>> {
-    let mut writer = new_xml_writer()?;
-
-    let mut sld = BytesStart::new("p:sld");
-    sld.push_attribute(("xmlns:a", NS_DRAWINGML));
-    sld.push_attribute(("xmlns:r", NS_DOC_RELS));
-    sld.push_attribute(("xmlns:p", NS_PRESENTATIONML));
-    writer.write_event(Event::Start(sld))?;
-
-    writer.write_event(Event::Start(BytesStart::new("p:cSld")))?;
-    writer.write_event(Event::Start(BytesStart::new("p:spTree")))?;
-
-    writer.write_event(Event::Start(BytesStart::new("p:nvGrpSpPr")))?;
-    let mut c_nv_pr = BytesStart::new("p:cNvPr");
-    c_nv_pr.push_attribute(("id", "1"));
-    c_nv_pr.push_attribute(("name", ""));
-    writer.write_event(Event::Empty(c_nv_pr))?;
-    writer.write_event(Event::Empty(BytesStart::new("p:cNvGrpSpPr")))?;
-    writer.write_event(Event::Empty(BytesStart::new("p:nvPr")))?;
-    writer.write_event(Event::End(BytesEnd::new("p:nvGrpSpPr")))?;
-
-    writer.write_event(Event::Start(BytesStart::new("p:grpSpPr")))?;
-    writer.write_event(Event::Start(BytesStart::new("a:xfrm")))?;
-    let mut off = BytesStart::new("a:off");
-    off.push_attribute(("x", "0"));
-    off.push_attribute(("y", "0"));
-    writer.write_event(Event::Empty(off))?;
-    let mut ext = BytesStart::new("a:ext");
-    ext.push_attribute(("cx", "0"));
-    ext.push_attribute(("cy", "0"));
-    writer.write_event(Event::Empty(ext))?;
-    let mut ch_off = BytesStart::new("a:chOff");
-    ch_off.push_attribute(("x", "0"));
-    ch_off.push_attribute(("y", "0"));
-    writer.write_event(Event::Empty(ch_off))?;
-    let mut ch_ext = BytesStart::new("a:chExt");
-    ch_ext.push_attribute(("cx", "0"));
-    ch_ext.push_attribute(("cy", "0"));
-    writer.write_event(Event::Empty(ch_ext))?;
-    writer.write_event(Event::End(BytesEnd::new("a:xfrm")))?;
-    writer.write_event(Event::End(BytesEnd::new("p:grpSpPr")))?;
-
-    writer.write_event(Event::End(BytesEnd::new("p:spTree")))?;
-    writer.write_event(Event::End(BytesEnd::new("p:cSld")))?;
-
-    writer.write_event(Event::Start(BytesStart::new("p:clrMapOvr")))?;
-    writer.write_event(Event::Empty(BytesStart::new("a:masterClrMapping")))?;
-    writer.write_event(Event::End(BytesEnd::new("p:clrMapOvr")))?;
-
-    writer.write_event(Event::End(BytesEnd::new("p:sld")))?;
-    Ok(writer.into_inner().into_inner())
+    svg_to_slide_xml(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"/>"#)
 }
 
 fn core_props_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>rust-pptx Minimal Deck</dc:title><dc:creator>rust-pptx</dc:creator><cp:revision>1</cp:revision></cp:coreProperties>"#.to_string()
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>rust-pptx Presentation</dc:title><dc:creator>rust-pptx</dc:creator><cp:revision>1</cp:revision></cp:coreProperties>"#.to_string()
 }
 
-fn app_props_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>rust-pptx</Application><PresentationFormat>On-screen Show (16:9)</PresentationFormat><Slides>1</Slides><Notes>0</Notes><HiddenSlides>0</HiddenSlides><MMClips>0</MMClips><ScaleCrop>false</ScaleCrop><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>16.0000</AppVersion></Properties>"#.to_string()
+fn app_props_xml(slide_count: usize) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>rust-pptx</Application><PresentationFormat>On-screen Show (16:9)</PresentationFormat><Slides>{slide_count}</Slides><Notes>0</Notes><HiddenSlides>0</HiddenSlides><MMClips>0</MMClips><ScaleCrop>false</ScaleCrop><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>16.0000</AppVersion></Properties>"#
+    )
 }
 
 fn pres_props_xml() -> String {
@@ -392,40 +468,16 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn builds_valid_minimal_pptx_zip_with_well_formed_xml() {
-        let bytes = build_minimal_pptx_bytes().expect("build minimal pptx");
+    fn assert_all_xml_well_formed(bytes: Vec<u8>) -> ZipArchive<Cursor<Vec<u8>>> {
         assert!(
             bytes.starts_with(b"PK\x03\x04"),
             "must start with ZIP magic"
         );
-
         let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("open zip archive");
-        let expected_entries = [
-            "[Content_Types].xml",
-            "_rels/.rels",
-            "docProps/core.xml",
-            "docProps/app.xml",
-            "ppt/presentation.xml",
-            "ppt/_rels/presentation.xml.rels",
-            "ppt/presProps.xml",
-            "ppt/viewProps.xml",
-            "ppt/tableStyles.xml",
-            "ppt/theme/theme1.xml",
-            "ppt/slideMasters/slideMaster1.xml",
-            "ppt/slideMasters/_rels/slideMaster1.xml.rels",
-            "ppt/slideLayouts/slideLayout1.xml",
-            "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
-            "ppt/slides/slide1.xml",
-            "ppt/slides/_rels/slide1.xml.rels",
-        ];
 
-        assert_eq!(archive.len(), expected_entries.len());
-
-        for name in expected_entries {
-            let mut file = archive
-                .by_name(name)
-                .unwrap_or_else(|e| panic!("missing entry {name}: {e}"));
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).expect("entry by index");
+            let name = file.name().to_string();
             let mut xml = String::new();
             file.read_to_string(&mut xml)
                 .unwrap_or_else(|e| panic!("failed reading {name}: {e}"));
@@ -440,5 +492,64 @@ mod tests {
                 }
             }
         }
+        archive
+    }
+
+    #[test]
+    fn builds_valid_minimal_pptx_zip_with_well_formed_xml() {
+        let bytes = build_minimal_pptx_bytes().expect("build minimal pptx");
+        let archive = assert_all_xml_well_formed(bytes);
+        assert_eq!(archive.len(), 16);
+    }
+
+    #[test]
+    fn builds_multi_slide_pptx_from_svgs() {
+        let slides = vec![
+            SlideInput {
+                svg: r##"
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+                      <rect x="0" y="0" width="1280" height="720" fill="#0F172A"/>
+                      <rect x="80" y="100" width="420" height="180" rx="12" fill="#1E293B" stroke="#38BDF8" stroke-width="2"/>
+                      <text x="110" y="170" font-size="32" font-weight="bold" fill="#FFFFFF">Slide 1 Title</text>
+                    </svg>
+                "##
+                .to_string(),
+                speaker_notes: None,
+            },
+            SlideInput {
+                svg: r##"
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+                      <circle cx="300" cy="360" r="100" fill="#22C55E"/>
+                      <path d="M 500 260 L 900 260 Q 940 260 940 300 L 940 460 Z" fill="#F97316"/>
+                      <text x="640" y="640" font-size="24" text-anchor="middle" fill="#111827">Slide 2 Footer</text>
+                    </svg>
+                "##
+                .to_string(),
+                speaker_notes: None,
+            },
+        ];
+
+        let bytes = build_pptx_from_svgs(&slides).expect("build multi-slide pptx");
+        let mut archive = assert_all_xml_well_formed(bytes);
+        assert_eq!(archive.len(), 18);
+
+        let mut slide1 = String::new();
+        archive
+            .by_name("ppt/slides/slide1.xml")
+            .expect("slide1")
+            .read_to_string(&mut slide1)
+            .expect("read slide1");
+        assert!(slide1.contains("Slide 1 Title"));
+        assert!(slide1.contains(r#"prst="roundRect""#));
+
+        let mut slide2 = String::new();
+        archive
+            .by_name("ppt/slides/slide2.xml")
+            .expect("slide2")
+            .read_to_string(&mut slide2)
+            .expect("read slide2");
+        assert!(slide2.contains("Slide 2 Footer"));
+        assert!(slide2.contains(r#"prst="ellipse""#));
+        assert!(slide2.contains("<a:quadBezTo>"));
     }
 }

@@ -1,0 +1,1620 @@
+use std::f64::consts::PI;
+use std::io::Cursor;
+use std::str::FromStr;
+
+use anyhow::{Context, Result, bail};
+use quick_xml::Writer;
+use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use roxmltree::{Document, Node};
+use svgtypes::{
+    Color, PathParser, PathSegment, PointsParser, TransformListParser, TransformListToken,
+};
+
+use super::{
+    NS_DOC_RELS, NS_DRAWINGML, NS_PRESENTATIONML, SLIDE_HEIGHT_16_9_EMU, SLIDE_WIDTH_16_9_EMU,
+};
+
+/// Default pixels-to-EMU scale at 96 DPI (1px = 9,525 EMU).
+pub const EMU_PER_PX: f64 = 9_525.0;
+
+#[derive(Debug, Clone, Copy)]
+struct ViewBox {
+    min_x: f64,
+    min_y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl ViewBox {
+    fn default_16_9() -> Self {
+        Self {
+            min_x: 0.0,
+            min_y: 0.0,
+            width: 1280.0,
+            height: 720.0,
+        }
+    }
+
+    fn scale_x(self) -> f64 {
+        SLIDE_WIDTH_16_9_EMU as f64 / self.width
+    }
+
+    fn scale_y(self) -> f64 {
+        SLIDE_HEIGHT_16_9_EMU as f64 / self.height
+    }
+
+    fn to_emu_x(self, x: f64) -> i64 {
+        ((x - self.min_x) * self.scale_x()).round() as i64
+    }
+
+    fn to_emu_y(self, y: f64) -> i64 {
+        ((y - self.min_y) * self.scale_y()).round() as i64
+    }
+
+    fn to_emu_w(self, w: f64) -> i64 {
+        (w * self.scale_x()).round().max(0.0) as i64
+    }
+
+    fn to_emu_h(self, h: f64) -> i64 {
+        (h * self.scale_y()).round().max(0.0) as i64
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Affine2D {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+}
+
+impl Affine2D {
+    fn identity() -> Self {
+        Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    fn multiply(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.c * rhs.b,
+            b: self.b * rhs.a + self.d * rhs.b,
+            c: self.a * rhs.c + self.c * rhs.d,
+            d: self.b * rhs.c + self.d * rhs.d,
+            e: self.a * rhs.e + self.c * rhs.f + self.e,
+            f: self.b * rhs.e + self.d * rhs.f + self.f,
+        }
+    }
+
+    fn apply(self, x: f64, y: f64) -> (f64, f64) {
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
+    }
+
+    fn is_axis_aligned_positive_scale(self) -> bool {
+        self.b.abs() < 1e-6 && self.c.abs() < 1e-6 && self.a > 0.0 && self.d > 0.0
+    }
+
+    fn avg_scale(self) -> f64 {
+        let sx = (self.a * self.a + self.b * self.b).sqrt();
+        let sy = (self.c * self.c + self.d * self.d).sqrt();
+        (sx + sy) * 0.5
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rgba {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: f64,
+}
+
+impl Rgba {
+    fn black() -> Self {
+        Self {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 1.0,
+        }
+    }
+
+    fn hex_rgb(self) -> String {
+        format!("{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Paint {
+    None,
+    Solid(Rgba),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextAnchor {
+    Start,
+    Middle,
+    End,
+}
+
+#[derive(Debug, Clone)]
+struct StyleState {
+    fill: Paint,
+    fill_opacity: f64,
+    stroke: Paint,
+    stroke_width: f64,
+    stroke_opacity: f64,
+    stroke_dasharray: Option<String>,
+    stroke_linecap: Option<String>,
+    stroke_linejoin: Option<String>,
+    opacity: f64,
+    font_family: String,
+    font_size: f64,
+    bold: bool,
+    italic: bool,
+    text_anchor: TextAnchor,
+}
+
+impl Default for StyleState {
+    fn default() -> Self {
+        Self {
+            fill: Paint::Solid(Rgba::black()),
+            fill_opacity: 1.0,
+            stroke: Paint::None,
+            stroke_width: 1.0,
+            stroke_opacity: 1.0,
+            stroke_dasharray: None,
+            stroke_linecap: None,
+            stroke_linejoin: None,
+            opacity: 1.0,
+            font_family: "Calibri".to_string(),
+            font_size: 16.0,
+            bold: false,
+            italic: false,
+            text_anchor: TextAnchor::Start,
+        }
+    }
+}
+
+impl StyleState {
+    fn effective_fill(&self) -> Option<Rgba> {
+        match self.fill {
+            Paint::None => None,
+            Paint::Solid(mut color) => {
+                color.a = (color.a * self.fill_opacity * self.opacity).clamp(0.0, 1.0);
+                if color.a <= 0.0 { None } else { Some(color) }
+            }
+        }
+    }
+
+    fn effective_stroke(&self) -> Option<(Rgba, f64)> {
+        if self.stroke_width <= 0.0 {
+            return None;
+        }
+        match self.stroke {
+            Paint::None => None,
+            Paint::Solid(mut color) => {
+                color.a = (color.a * self.stroke_opacity * self.opacity).clamp(0.0, 1.0);
+                if color.a <= 0.0 {
+                    None
+                } else {
+                    Some((color, self.stroke_width))
+                }
+            }
+        }
+    }
+
+    fn apply_node(&self, node: Node<'_, '_>) -> Self {
+        let mut next = self.clone();
+
+        if let Some(style_attr) = node.attribute("style") {
+            for decl in style_attr.split(';') {
+                if let Some((k, v)) = decl.split_once(':') {
+                    next.apply_property(k.trim(), v.trim());
+                }
+            }
+        }
+
+        for attr in node.attributes() {
+            if attr.name() != "style" {
+                next.apply_property(attr.name(), attr.value().trim());
+            }
+        }
+
+        next
+    }
+
+    fn apply_property(&mut self, key: &str, value: &str) {
+        if value.is_empty() || value.eq_ignore_ascii_case("inherit") {
+            return;
+        }
+
+        match key {
+            "fill" => {
+                if let Some(paint) = parse_paint(value) {
+                    self.fill = paint;
+                }
+            }
+            "fill-opacity" => {
+                if let Ok(v) = value.parse::<f64>() {
+                    self.fill_opacity = v.clamp(0.0, 1.0);
+                }
+            }
+            "stroke" => {
+                if let Some(paint) = parse_paint(value) {
+                    self.stroke = paint;
+                }
+            }
+            "stroke-width" => {
+                if let Some(v) = parse_length(value) {
+                    self.stroke_width = v.max(0.0);
+                }
+            }
+            "stroke-opacity" => {
+                if let Ok(v) = value.parse::<f64>() {
+                    self.stroke_opacity = v.clamp(0.0, 1.0);
+                }
+            }
+            "stroke-dasharray" => {
+                if value.eq_ignore_ascii_case("none") {
+                    self.stroke_dasharray = None;
+                } else {
+                    self.stroke_dasharray = Some(value.to_string());
+                }
+            }
+            "stroke-linecap" => self.stroke_linecap = Some(value.to_string()),
+            "stroke-linejoin" => self.stroke_linejoin = Some(value.to_string()),
+            "opacity" => {
+                if let Ok(v) = value.parse::<f64>() {
+                    self.opacity = (self.opacity * v.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                }
+            }
+            "font-family" => {
+                if let Some(primary) = value.split(',').next() {
+                    let cleaned = primary.trim().trim_matches(|c| c == '\'' || c == '"');
+                    if !cleaned.is_empty() {
+                        self.font_family = cleaned.to_string();
+                    }
+                }
+            }
+            "font-size" => {
+                if let Some(v) = parse_length(value)
+                    && v > 0.0
+                {
+                    self.font_size = v;
+                }
+            }
+            "font-weight" => {
+                self.bold = value.eq_ignore_ascii_case("bold")
+                    || value.eq_ignore_ascii_case("bolder")
+                    || value.parse::<u32>().is_ok_and(|w| w >= 600);
+            }
+            "font-style" => {
+                self.italic =
+                    value.eq_ignore_ascii_case("italic") || value.eq_ignore_ascii_case("oblique");
+            }
+            "text-anchor" => {
+                self.text_anchor = match value {
+                    "middle" => TextAnchor::Middle,
+                    "end" => TextAnchor::End,
+                    _ => TextAnchor::Start,
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PathCmd {
+    MoveTo(f64, f64),
+    LineTo(f64, f64),
+    CubicTo(f64, f64, f64, f64, f64, f64),
+    QuadTo(f64, f64, f64, f64),
+    Close,
+}
+
+struct SlideBuilder {
+    writer: Writer<Cursor<Vec<u8>>>,
+    view_box: ViewBox,
+    next_shape_id: u32,
+}
+
+/// Converts a validated SVG slide document into PresentationML (`ppt/slides/slideN.xml`) bytes.
+pub fn svg_to_slide_xml(svg: &str) -> Result<Vec<u8>> {
+    let doc = Document::parse(svg).context("failed to parse SVG XML")?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "svg" {
+        bail!(
+            "expected <svg> root element, found <{}>",
+            root.tag_name().name()
+        );
+    }
+
+    let view_box = parse_root_viewbox(root);
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Decl(BytesDecl::new(
+        "1.0",
+        Some("UTF-8"),
+        Some("yes"),
+    )))?;
+
+    let mut sld = BytesStart::new("p:sld");
+    sld.push_attribute(("xmlns:a", NS_DRAWINGML));
+    sld.push_attribute(("xmlns:r", NS_DOC_RELS));
+    sld.push_attribute(("xmlns:p", NS_PRESENTATIONML));
+    writer.write_event(Event::Start(sld))?;
+
+    writer.write_event(Event::Start(BytesStart::new("p:cSld")))?;
+    writer.write_event(Event::Start(BytesStart::new("p:spTree")))?;
+
+    // Mandatory group shape properties (id=1)
+    writer.write_event(Event::Start(BytesStart::new("p:nvGrpSpPr")))?;
+    let mut c_nv_pr = BytesStart::new("p:cNvPr");
+    c_nv_pr.push_attribute(("id", "1"));
+    c_nv_pr.push_attribute(("name", ""));
+    writer.write_event(Event::Empty(c_nv_pr))?;
+    writer.write_event(Event::Empty(BytesStart::new("p:cNvGrpSpPr")))?;
+    writer.write_event(Event::Empty(BytesStart::new("p:nvPr")))?;
+    writer.write_event(Event::End(BytesEnd::new("p:nvGrpSpPr")))?;
+
+    writer.write_event(Event::Start(BytesStart::new("p:grpSpPr")))?;
+    writer.write_event(Event::Start(BytesStart::new("a:xfrm")))?;
+    for (tag, k1, k2) in [
+        ("a:off", "x", "y"),
+        ("a:ext", "cx", "cy"),
+        ("a:chOff", "x", "y"),
+        ("a:chExt", "cx", "cy"),
+    ] {
+        let mut el = BytesStart::new(tag);
+        el.push_attribute((k1, "0"));
+        el.push_attribute((k2, "0"));
+        writer.write_event(Event::Empty(el))?;
+    }
+    writer.write_event(Event::End(BytesEnd::new("a:xfrm")))?;
+    writer.write_event(Event::End(BytesEnd::new("p:grpSpPr")))?;
+
+    let mut builder = SlideBuilder {
+        writer,
+        view_box,
+        next_shape_id: 2,
+    };
+
+    let root_style = StyleState::default().apply_node(root);
+    let root_transform = parse_transform_attr(root);
+    for child in root.children().filter(|n| n.is_element()) {
+        builder.emit_node(child, &root_style, root_transform)?;
+    }
+
+    let mut writer = builder.writer;
+    writer.write_event(Event::End(BytesEnd::new("p:spTree")))?;
+    writer.write_event(Event::End(BytesEnd::new("p:cSld")))?;
+
+    writer.write_event(Event::Start(BytesStart::new("p:clrMapOvr")))?;
+    writer.write_event(Event::Empty(BytesStart::new("a:masterClrMapping")))?;
+    writer.write_event(Event::End(BytesEnd::new("p:clrMapOvr")))?;
+
+    writer.write_event(Event::End(BytesEnd::new("p:sld")))?;
+    Ok(writer.into_inner().into_inner())
+}
+
+impl SlideBuilder {
+    fn alloc_id(&mut self) -> u32 {
+        let id = self.next_shape_id;
+        self.next_shape_id += 1;
+        id
+    }
+
+    fn emit_node(
+        &mut self,
+        node: Node<'_, '_>,
+        parent_style: &StyleState,
+        parent_transform: Affine2D,
+    ) -> Result<()> {
+        let tag = node.tag_name().name();
+        if matches!(
+            tag,
+            "defs" | "title" | "desc" | "linearGradient" | "radialGradient" | "clipPath"
+        ) {
+            return Ok(());
+        }
+
+        let style = parent_style.apply_node(node);
+        let transform = parent_transform.multiply(parse_transform_attr(node));
+
+        match tag {
+            "g" | "a" | "svg" => {
+                for child in node.children().filter(|n| n.is_element()) {
+                    self.emit_node(child, &style, transform)?;
+                }
+            }
+            "rect" => self.emit_rect(node, &style, transform)?,
+            "circle" => self.emit_circle(node, &style, transform)?,
+            "ellipse" => self.emit_ellipse(node, &style, transform)?,
+            "line" => self.emit_line(node, &style, transform)?,
+            "polygon" => self.emit_poly(node, &style, transform, true)?,
+            "polyline" => self.emit_poly(node, &style, transform, false)?,
+            "path" => self.emit_path(node, &style, transform)?,
+            "text" => self.emit_text(node, &style, transform)?,
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn emit_rect(
+        &mut self,
+        node: Node<'_, '_>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        let x = attr_f64(node, "x").unwrap_or(0.0);
+        let y = attr_f64(node, "y").unwrap_or(0.0);
+        let w = attr_f64(node, "width").unwrap_or(0.0);
+        let h = attr_f64(node, "height").unwrap_or(0.0);
+        if w <= 0.0 || h <= 0.0 {
+            return Ok(());
+        }
+
+        if !transform.is_axis_aligned_positive_scale() {
+            let pts = [
+                transform.apply(x, y),
+                transform.apply(x + w, y),
+                transform.apply(x + w, y + h),
+                transform.apply(x, y + h),
+            ];
+            let cmds = vec![
+                PathCmd::MoveTo(pts[0].0, pts[0].1),
+                PathCmd::LineTo(pts[1].0, pts[1].1),
+                PathCmd::LineTo(pts[2].0, pts[2].1),
+                PathCmd::LineTo(pts[3].0, pts[3].1),
+                PathCmd::Close,
+            ];
+            return self.write_custom_path_shape(
+                node.attribute("id").unwrap_or("Rect"),
+                &cmds,
+                style,
+                transform.avg_scale(),
+            );
+        }
+
+        let (x0, y0) = transform.apply(x, y);
+        let (x1, y1) = transform.apply(x + w, y + h);
+        let rx = attr_f64(node, "rx")
+            .or_else(|| attr_f64(node, "ry"))
+            .unwrap_or(0.0)
+            * transform.a;
+        let ry = attr_f64(node, "ry")
+            .or_else(|| attr_f64(node, "rx"))
+            .unwrap_or(0.0)
+            * transform.d;
+
+        let width = (x1 - x0).abs();
+        let height = (y1 - y0).abs();
+        let radius = rx.max(ry);
+
+        let (prst, adj) = if radius > 0.0 {
+            let short_side = width.min(height);
+            let ratio = ((radius / short_side) * 100_000.0)
+                .round()
+                .clamp(0.0, 50_000.0) as i64;
+            ("roundRect", Some(ratio))
+        } else {
+            ("rect", None)
+        };
+
+        self.write_preset_shape(
+            node.attribute("id").unwrap_or("Rect"),
+            prst,
+            adj,
+            self.view_box.to_emu_x(x0),
+            self.view_box.to_emu_y(y0),
+            self.view_box.to_emu_w(width),
+            self.view_box.to_emu_h(height),
+            style,
+            transform.avg_scale(),
+        )
+    }
+
+    fn emit_circle(
+        &mut self,
+        node: Node<'_, '_>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        let cx = attr_f64(node, "cx").unwrap_or(0.0);
+        let cy = attr_f64(node, "cy").unwrap_or(0.0);
+        let r = attr_f64(node, "r").unwrap_or(0.0);
+        if r <= 0.0 {
+            return Ok(());
+        }
+        self.emit_ellipse_values(
+            node.attribute("id").unwrap_or("Circle"),
+            cx,
+            cy,
+            r,
+            r,
+            style,
+            transform,
+        )
+    }
+
+    fn emit_ellipse(
+        &mut self,
+        node: Node<'_, '_>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        let cx = attr_f64(node, "cx").unwrap_or(0.0);
+        let cy = attr_f64(node, "cy").unwrap_or(0.0);
+        let rx = attr_f64(node, "rx").unwrap_or(0.0);
+        let ry = attr_f64(node, "ry").unwrap_or(0.0);
+        if rx <= 0.0 || ry <= 0.0 {
+            return Ok(());
+        }
+        self.emit_ellipse_values(
+            node.attribute("id").unwrap_or("Ellipse"),
+            cx,
+            cy,
+            rx,
+            ry,
+            style,
+            transform,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_ellipse_values(
+        &mut self,
+        name: &str,
+        cx: f64,
+        cy: f64,
+        rx: f64,
+        ry: f64,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        let (x0, y0) = transform.apply(cx - rx, cy - ry);
+        let (x1, y1) = transform.apply(cx + rx, cy + ry);
+        let min_x = x0.min(x1);
+        let min_y = y0.min(y1);
+        let width = (x1 - x0).abs();
+        let height = (y1 - y0).abs();
+
+        self.write_preset_shape(
+            name,
+            "ellipse",
+            None,
+            self.view_box.to_emu_x(min_x),
+            self.view_box.to_emu_y(min_y),
+            self.view_box.to_emu_w(width),
+            self.view_box.to_emu_h(height),
+            style,
+            transform.avg_scale(),
+        )
+    }
+
+    fn emit_line(
+        &mut self,
+        node: Node<'_, '_>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        let x1 = attr_f64(node, "x1").unwrap_or(0.0);
+        let y1 = attr_f64(node, "y1").unwrap_or(0.0);
+        let x2 = attr_f64(node, "x2").unwrap_or(0.0);
+        let y2 = attr_f64(node, "y2").unwrap_or(0.0);
+
+        let p1 = transform.apply(x1, y1);
+        let p2 = transform.apply(x2, y2);
+        let cmds = vec![PathCmd::MoveTo(p1.0, p1.1), PathCmd::LineTo(p2.0, p2.1)];
+
+        let mut line_style = style.clone();
+        line_style.fill = Paint::None;
+        self.write_custom_path_shape(
+            node.attribute("id").unwrap_or("Line"),
+            &cmds,
+            &line_style,
+            transform.avg_scale(),
+        )
+    }
+
+    fn emit_poly(
+        &mut self,
+        node: Node<'_, '_>,
+        style: &StyleState,
+        transform: Affine2D,
+        closed: bool,
+    ) -> Result<()> {
+        let Some(points_str) = node.attribute("points") else {
+            return Ok(());
+        };
+        let mut cmds = Vec::new();
+        for (idx, (px, py)) in PointsParser::from(points_str).enumerate() {
+            let (tx, ty) = transform.apply(px, py);
+            if idx == 0 {
+                cmds.push(PathCmd::MoveTo(tx, ty));
+            } else {
+                cmds.push(PathCmd::LineTo(tx, ty));
+            }
+        }
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        if closed {
+            cmds.push(PathCmd::Close);
+        }
+
+        let name = node
+            .attribute("id")
+            .unwrap_or(if closed { "Polygon" } else { "Polyline" });
+        self.write_custom_path_shape(name, &cmds, style, transform.avg_scale())
+    }
+
+    fn emit_path(
+        &mut self,
+        node: Node<'_, '_>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        let Some(d) = node.attribute("d") else {
+            return Ok(());
+        };
+        let cmds = normalize_svg_path(d, transform)?;
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        self.write_custom_path_shape(
+            node.attribute("id").unwrap_or("Path"),
+            &cmds,
+            style,
+            transform.avg_scale(),
+        )
+    }
+
+    fn emit_text(
+        &mut self,
+        node: Node<'_, '_>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        let base_x = attr_f64(node, "x").unwrap_or(0.0);
+        let base_y = attr_f64(node, "y").unwrap_or(0.0);
+
+        let mut paragraphs: Vec<Vec<(String, StyleState)>> = Vec::new();
+        let mut current_para: Vec<(String, StyleState)> = Vec::new();
+
+        for child in node.children() {
+            if child.is_text() {
+                let text = child.text().unwrap_or("");
+                if !text.trim().is_empty() {
+                    current_para.push((text.to_string(), style.clone()));
+                }
+            } else if child.is_element() && child.tag_name().name() == "tspan" {
+                let tspan_style = style.apply_node(child);
+                let starts_new_line = !current_para.is_empty()
+                    && (attr_f64(child, "dy").is_some_and(|dy| dy > 0.0)
+                        || attr_f64(child, "y").is_some_and(|y| (y - base_y).abs() > 1e-3));
+                if starts_new_line {
+                    paragraphs.push(std::mem::take(&mut current_para));
+                }
+                let text: String = child
+                    .descendants()
+                    .filter(|n| n.is_text())
+                    .filter_map(|n| n.text())
+                    .collect();
+                if !text.is_empty() {
+                    current_para.push((text, tspan_style));
+                }
+            }
+        }
+        if !current_para.is_empty() {
+            paragraphs.push(current_para);
+        }
+        if paragraphs.is_empty() {
+            return Ok(());
+        }
+
+        let (tx, ty) = transform.apply(base_x, base_y);
+        let scale = transform.avg_scale();
+        let font_px = style.font_size * scale;
+
+        let max_chars = paragraphs
+            .iter()
+            .map(|p| p.iter().map(|(t, _)| t.chars().count()).sum::<usize>())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let est_w = ((max_chars as f64) * font_px * 0.72 + font_px * 1.2).max(font_px * 2.0);
+        let est_h = (paragraphs.len() as f64) * font_px * 1.35;
+
+        // SVG text y is the baseline; shift upward by ~0.85 * font_px for top-left box origin.
+        let top_y = ty - font_px * 0.85;
+        let left_x = match style.text_anchor {
+            TextAnchor::Start => tx,
+            TextAnchor::Middle => tx - est_w * 0.5,
+            TextAnchor::End => tx - est_w,
+        };
+
+        let shape_id = self.alloc_id().to_string();
+        let name = node.attribute("id").unwrap_or("TextBox");
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:sp")))?;
+
+        // p:nvSpPr
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:nvSpPr")))?;
+        let mut c_nv_pr = BytesStart::new("p:cNvPr");
+        c_nv_pr.push_attribute(("id", shape_id.as_str()));
+        c_nv_pr.push_attribute(("name", name));
+        self.writer.write_event(Event::Empty(c_nv_pr))?;
+        let mut c_nv_sp_pr = BytesStart::new("p:cNvSpPr");
+        c_nv_sp_pr.push_attribute(("txBox", "1"));
+        self.writer.write_event(Event::Empty(c_nv_sp_pr))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("p:nvPr")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:nvSpPr")))?;
+
+        // p:spPr
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:spPr")))?;
+        self.write_xfrm(
+            self.view_box.to_emu_x(left_x),
+            self.view_box.to_emu_y(top_y),
+            self.view_box.to_emu_w(est_w),
+            self.view_box.to_emu_h(est_h),
+        )?;
+        let mut prst = BytesStart::new("a:prstGeom");
+        prst.push_attribute(("prst", "rect"));
+        self.writer.write_event(Event::Start(prst))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:avLst")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:prstGeom")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:noFill")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:spPr")))?;
+
+        // p:txBody
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:txBody")))?;
+        let mut body_pr = BytesStart::new("a:bodyPr");
+        body_pr.push_attribute(("wrap", "none"));
+        body_pr.push_attribute(("lIns", "0"));
+        body_pr.push_attribute(("tIns", "0"));
+        body_pr.push_attribute(("rIns", "0"));
+        body_pr.push_attribute(("bIns", "0"));
+        self.writer.write_event(Event::Empty(body_pr))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:lstStyle")))?;
+
+        let align = match style.text_anchor {
+            TextAnchor::Start => "l",
+            TextAnchor::Middle => "ctr",
+            TextAnchor::End => "r",
+        };
+
+        for para in paragraphs {
+            self.writer
+                .write_event(Event::Start(BytesStart::new("a:p")))?;
+            let mut p_pr = BytesStart::new("a:pPr");
+            p_pr.push_attribute(("algn", align));
+            self.writer.write_event(Event::Empty(p_pr))?;
+
+            for (run_text, run_style) in para {
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:r")))?;
+
+                // 1px = 0.75pt => hundredths of a point = px * 75
+                let sz = ((run_style.font_size * scale) * 75.0).round().max(100.0) as u32;
+                let sz_str = sz.to_string();
+                let mut r_pr = BytesStart::new("a:rPr");
+                r_pr.push_attribute(("lang", "ja-JP"));
+                r_pr.push_attribute(("sz", sz_str.as_str()));
+                if run_style.bold {
+                    r_pr.push_attribute(("b", "1"));
+                }
+                if run_style.italic {
+                    r_pr.push_attribute(("i", "1"));
+                }
+                self.writer.write_event(Event::Start(r_pr))?;
+
+                if let Some(fill) = run_style.effective_fill() {
+                    self.write_solid_fill(fill)?;
+                }
+
+                let mut latin = BytesStart::new("a:latin");
+                latin.push_attribute(("typeface", run_style.font_family.as_str()));
+                self.writer.write_event(Event::Empty(latin))?;
+                let mut ea = BytesStart::new("a:ea");
+                ea.push_attribute(("typeface", run_style.font_family.as_str()));
+                self.writer.write_event(Event::Empty(ea))?;
+
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:rPr")))?;
+
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:t")))?;
+                self.writer
+                    .write_event(Event::Text(BytesText::new(&run_text)))?;
+                self.writer.write_event(Event::End(BytesEnd::new("a:t")))?;
+
+                self.writer.write_event(Event::End(BytesEnd::new("a:r")))?;
+            }
+
+            self.writer.write_event(Event::End(BytesEnd::new("a:p")))?;
+        }
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:txBody")))?;
+        self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_preset_shape(
+        &mut self,
+        name: &str,
+        prst: &str,
+        round_adj: Option<i64>,
+        x: i64,
+        y: i64,
+        cx: i64,
+        cy: i64,
+        style: &StyleState,
+        stroke_scale: f64,
+    ) -> Result<()> {
+        let shape_id = self.alloc_id().to_string();
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:sp")))?;
+        self.write_nv_sp_pr(&shape_id, name)?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:spPr")))?;
+        self.write_xfrm(x, y, cx, cy)?;
+
+        let mut prst_el = BytesStart::new("a:prstGeom");
+        prst_el.push_attribute(("prst", prst));
+        self.writer.write_event(Event::Start(prst_el))?;
+        if let Some(adj) = round_adj {
+            self.writer
+                .write_event(Event::Start(BytesStart::new("a:avLst")))?;
+            let fmla = format!("val {adj}");
+            let mut gd = BytesStart::new("a:gd");
+            gd.push_attribute(("name", "adj"));
+            gd.push_attribute(("fmla", fmla.as_str()));
+            self.writer.write_event(Event::Empty(gd))?;
+            self.writer
+                .write_event(Event::End(BytesEnd::new("a:avLst")))?;
+        } else {
+            self.writer
+                .write_event(Event::Empty(BytesStart::new("a:avLst")))?;
+        }
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:prstGeom")))?;
+
+        self.write_fill_and_stroke(style, stroke_scale)?;
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:spPr")))?;
+        self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
+        Ok(())
+    }
+
+    fn write_custom_path_shape(
+        &mut self,
+        name: &str,
+        cmds: &[PathCmd],
+        style: &StyleState,
+        stroke_scale: f64,
+    ) -> Result<()> {
+        let Some((min_x, min_y, max_x, max_y)) = path_bounds(cmds) else {
+            return Ok(());
+        };
+
+        let emu_x = self.view_box.to_emu_x(min_x);
+        let emu_y = self.view_box.to_emu_y(min_y);
+        let emu_w = self.view_box.to_emu_w(max_x - min_x).max(1);
+        let emu_h = self.view_box.to_emu_h(max_y - min_y).max(1);
+
+        let shape_id = self.alloc_id().to_string();
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:sp")))?;
+        self.write_nv_sp_pr(&shape_id, name)?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:spPr")))?;
+        self.write_xfrm(emu_x, emu_y, emu_w, emu_h)?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:custGeom")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:avLst")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:gdLst")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:ahLst")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:cxnLst")))?;
+        let mut rect = BytesStart::new("a:rect");
+        rect.push_attribute(("l", "l"));
+        rect.push_attribute(("t", "t"));
+        rect.push_attribute(("r", "r"));
+        rect.push_attribute(("b", "b"));
+        self.writer.write_event(Event::Empty(rect))?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:pathLst")))?;
+        let w_str = emu_w.to_string();
+        let h_str = emu_h.to_string();
+        let mut path_el = BytesStart::new("a:path");
+        path_el.push_attribute(("w", w_str.as_str()));
+        path_el.push_attribute(("h", h_str.as_str()));
+        self.writer.write_event(Event::Start(path_el))?;
+
+        let view_box = self.view_box;
+        let map_pt = |px: f64, py: f64| -> (i64, i64) {
+            let rx = ((px - min_x) * view_box.scale_x()).round() as i64;
+            let ry = ((py - min_y) * view_box.scale_y()).round() as i64;
+            (rx.clamp(0, emu_w), ry.clamp(0, emu_h))
+        };
+
+        for cmd in cmds {
+            match *cmd {
+                PathCmd::MoveTo(x, y) => {
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new("a:moveTo")))?;
+                    self.write_pt(map_pt(x, y))?;
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:moveTo")))?;
+                }
+                PathCmd::LineTo(x, y) => {
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new("a:lnTo")))?;
+                    self.write_pt(map_pt(x, y))?;
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:lnTo")))?;
+                }
+                PathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new("a:cubicBezTo")))?;
+                    self.write_pt(map_pt(x1, y1))?;
+                    self.write_pt(map_pt(x2, y2))?;
+                    self.write_pt(map_pt(x, y))?;
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:cubicBezTo")))?;
+                }
+                PathCmd::QuadTo(x1, y1, x, y) => {
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new("a:quadBezTo")))?;
+                    self.write_pt(map_pt(x1, y1))?;
+                    self.write_pt(map_pt(x, y))?;
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:quadBezTo")))?;
+                }
+                PathCmd::Close => {
+                    self.writer
+                        .write_event(Event::Empty(BytesStart::new("a:close")))?;
+                }
+            }
+        }
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:path")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:pathLst")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:custGeom")))?;
+
+        self.write_fill_and_stroke(style, stroke_scale)?;
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:spPr")))?;
+        self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
+        Ok(())
+    }
+
+    fn write_nv_sp_pr(&mut self, id: &str, name: &str) -> Result<()> {
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:nvSpPr")))?;
+        let mut c_nv_pr = BytesStart::new("p:cNvPr");
+        c_nv_pr.push_attribute(("id", id));
+        c_nv_pr.push_attribute(("name", name));
+        self.writer.write_event(Event::Empty(c_nv_pr))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("p:cNvSpPr")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("p:nvPr")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:nvSpPr")))?;
+        Ok(())
+    }
+
+    fn write_xfrm(&mut self, x: i64, y: i64, cx: i64, cy: i64) -> Result<()> {
+        let x_s = x.to_string();
+        let y_s = y.to_string();
+        let cx_s = cx.max(0).to_string();
+        let cy_s = cy.max(0).to_string();
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:xfrm")))?;
+        let mut off = BytesStart::new("a:off");
+        off.push_attribute(("x", x_s.as_str()));
+        off.push_attribute(("y", y_s.as_str()));
+        self.writer.write_event(Event::Empty(off))?;
+        let mut ext = BytesStart::new("a:ext");
+        ext.push_attribute(("cx", cx_s.as_str()));
+        ext.push_attribute(("cy", cy_s.as_str()));
+        self.writer.write_event(Event::Empty(ext))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:xfrm")))?;
+        Ok(())
+    }
+
+    fn write_pt(&mut self, (x, y): (i64, i64)) -> Result<()> {
+        let xs = x.to_string();
+        let ys = y.to_string();
+        let mut pt = BytesStart::new("a:pt");
+        pt.push_attribute(("x", xs.as_str()));
+        pt.push_attribute(("y", ys.as_str()));
+        self.writer.write_event(Event::Empty(pt))?;
+        Ok(())
+    }
+
+    fn write_fill_and_stroke(&mut self, style: &StyleState, stroke_scale: f64) -> Result<()> {
+        if let Some(fill) = style.effective_fill() {
+            self.write_solid_fill(fill)?;
+        } else {
+            self.writer
+                .write_event(Event::Empty(BytesStart::new("a:noFill")))?;
+        }
+
+        if let Some((stroke, width)) = style.effective_stroke() {
+            let emu_w = (width * stroke_scale * self.view_box.scale_x())
+                .round()
+                .max(1.0) as i64;
+            let w_str = emu_w.to_string();
+            let mut ln = BytesStart::new("a:ln");
+            ln.push_attribute(("w", w_str.as_str()));
+            if let Some(cap) = style.stroke_linecap.as_deref() {
+                let cap_val = match cap {
+                    "round" => "rnd",
+                    "square" => "sq",
+                    _ => "flat",
+                };
+                ln.push_attribute(("cap", cap_val));
+            }
+            self.writer.write_event(Event::Start(ln))?;
+            self.write_solid_fill(stroke)?;
+
+            if style.stroke_dasharray.is_some() {
+                let mut dash = BytesStart::new("a:prstDash");
+                dash.push_attribute(("val", "dash"));
+                self.writer.write_event(Event::Empty(dash))?;
+            }
+            if let Some(join) = style.stroke_linejoin.as_deref() {
+                let tag = match join {
+                    "round" => "a:round",
+                    "bevel" => "a:bevel",
+                    _ => "a:miter",
+                };
+                self.writer
+                    .write_event(Event::Empty(BytesStart::new(tag)))?;
+            }
+
+            self.writer.write_event(Event::End(BytesEnd::new("a:ln")))?;
+        } else {
+            self.writer
+                .write_event(Event::Start(BytesStart::new("a:ln")))?;
+            self.writer
+                .write_event(Event::Empty(BytesStart::new("a:noFill")))?;
+            self.writer.write_event(Event::End(BytesEnd::new("a:ln")))?;
+        }
+
+        Ok(())
+    }
+
+    fn write_solid_fill(&mut self, color: Rgba) -> Result<()> {
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:solidFill")))?;
+        let hex = color.hex_rgb();
+        let mut srgb = BytesStart::new("a:srgbClr");
+        srgb.push_attribute(("val", hex.as_str()));
+
+        if color.a < 0.999 {
+            self.writer.write_event(Event::Start(srgb))?;
+            let alpha_val = ((color.a * 100_000.0).round() as i64).clamp(0, 100_000);
+            let alpha_str = alpha_val.to_string();
+            let mut alpha = BytesStart::new("a:alpha");
+            alpha.push_attribute(("val", alpha_str.as_str()));
+            self.writer.write_event(Event::Empty(alpha))?;
+            self.writer
+                .write_event(Event::End(BytesEnd::new("a:srgbClr")))?;
+        } else {
+            self.writer.write_event(Event::Empty(srgb))?;
+        }
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
+        Ok(())
+    }
+}
+
+fn parse_root_viewbox(root: Node<'_, '_>) -> ViewBox {
+    if let Some(raw) = root.attribute("viewBox") {
+        let nums: Vec<f64> = raw
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+            return ViewBox {
+                min_x: nums[0],
+                min_y: nums[1],
+                width: nums[2],
+                height: nums[3],
+            };
+        }
+    }
+
+    if let (Some(w), Some(h)) = (attr_f64(root, "width"), attr_f64(root, "height"))
+        && w > 0.0
+        && h > 0.0
+    {
+        return ViewBox {
+            min_x: 0.0,
+            min_y: 0.0,
+            width: w,
+            height: h,
+        };
+    }
+
+    ViewBox::default_16_9()
+}
+
+fn attr_f64(node: Node<'_, '_>, name: &str) -> Option<f64> {
+    node.attribute(name).and_then(parse_length)
+}
+
+fn parse_length(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    let num_str = trimmed
+        .strip_suffix("px")
+        .or_else(|| trimmed.strip_suffix("pt"))
+        .unwrap_or(trimmed);
+    let val = num_str.trim().parse::<f64>().ok()?;
+    if trimmed.ends_with("pt") {
+        Some(val * (4.0 / 3.0))
+    } else {
+        Some(val)
+    }
+}
+
+fn parse_paint(raw: &str) -> Option<Paint> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("transparent") {
+        return Some(Paint::None);
+    }
+    if trimmed.starts_with("url(") {
+        // Gradients will be handled in TSK-202; keep current paint unchanged for now.
+        return None;
+    }
+    let color = Color::from_str(trimmed).ok()?;
+    Some(Paint::Solid(Rgba {
+        r: color.red,
+        g: color.green,
+        b: color.blue,
+        a: f64::from(color.alpha) / 255.0,
+    }))
+}
+
+fn parse_transform_attr(node: Node<'_, '_>) -> Affine2D {
+    let Some(raw) = node.attribute("transform") else {
+        return Affine2D::identity();
+    };
+
+    let mut current = Affine2D::identity();
+    for token in TransformListParser::from(raw).flatten() {
+        let next = match token {
+            TransformListToken::Matrix { a, b, c, d, e, f } => Affine2D { a, b, c, d, e, f },
+            TransformListToken::Translate { tx, ty } => Affine2D {
+                a: 1.0,
+                b: 0.0,
+                c: 0.0,
+                d: 1.0,
+                e: tx,
+                f: ty,
+            },
+            TransformListToken::Scale { sx, sy } => Affine2D {
+                a: sx,
+                b: 0.0,
+                c: 0.0,
+                d: sy,
+                e: 0.0,
+                f: 0.0,
+            },
+            TransformListToken::Rotate { angle } => {
+                let rad = angle.to_radians();
+                let (sin, cos) = rad.sin_cos();
+                Affine2D {
+                    a: cos,
+                    b: sin,
+                    c: -sin,
+                    d: cos,
+                    e: 0.0,
+                    f: 0.0,
+                }
+            }
+            TransformListToken::SkewX { angle } => Affine2D {
+                a: 1.0,
+                b: 0.0,
+                c: angle.to_radians().tan(),
+                d: 1.0,
+                e: 0.0,
+                f: 0.0,
+            },
+            TransformListToken::SkewY { angle } => Affine2D {
+                a: 1.0,
+                b: angle.to_radians().tan(),
+                c: 0.0,
+                d: 1.0,
+                e: 0.0,
+                f: 0.0,
+            },
+        };
+        current = current.multiply(next);
+    }
+
+    current
+}
+
+fn normalize_svg_path(d: &str, transform: Affine2D) -> Result<Vec<PathCmd>> {
+    let mut cmds = Vec::new();
+    let mut cx = 0.0;
+    let mut cy = 0.0;
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut last_cubic_ctrl: Option<(f64, f64)> = None;
+    let mut last_quad_ctrl: Option<(f64, f64)> = None;
+
+    for segment in PathParser::from(d) {
+        let segment = segment.context("failed to parse SVG path data")?;
+        match segment {
+            PathSegment::MoveTo { abs, x, y } => {
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                let (tx, ty) = transform.apply(nx, ny);
+                cmds.push(PathCmd::MoveTo(tx, ty));
+                cx = nx;
+                cy = ny;
+                sx = nx;
+                sy = ny;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
+            }
+            PathSegment::LineTo { abs, x, y } => {
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                let (tx, ty) = transform.apply(nx, ny);
+                cmds.push(PathCmd::LineTo(tx, ty));
+                cx = nx;
+                cy = ny;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
+            }
+            PathSegment::HorizontalLineTo { abs, x } => {
+                let nx = if abs { x } else { cx + x };
+                let (tx, ty) = transform.apply(nx, cy);
+                cmds.push(PathCmd::LineTo(tx, ty));
+                cx = nx;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
+            }
+            PathSegment::VerticalLineTo { abs, y } => {
+                let ny = if abs { y } else { cy + y };
+                let (tx, ty) = transform.apply(cx, ny);
+                cmds.push(PathCmd::LineTo(tx, ty));
+                cy = ny;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
+            }
+            PathSegment::CurveTo {
+                abs,
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => {
+                let (ax1, ay1, ax2, ay2, ax, ay) = if abs {
+                    (x1, y1, x2, y2, x, y)
+                } else {
+                    (cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y)
+                };
+                let (tx1, ty1) = transform.apply(ax1, ay1);
+                let (tx2, ty2) = transform.apply(ax2, ay2);
+                let (tx, ty) = transform.apply(ax, ay);
+                cmds.push(PathCmd::CubicTo(tx1, ty1, tx2, ty2, tx, ty));
+                last_cubic_ctrl = Some((ax2, ay2));
+                last_quad_ctrl = None;
+                cx = ax;
+                cy = ay;
+            }
+            PathSegment::SmoothCurveTo { abs, x2, y2, x, y } => {
+                let (ax1, ay1) = match last_cubic_ctrl {
+                    Some((lx, ly)) => (2.0 * cx - lx, 2.0 * cy - ly),
+                    None => (cx, cy),
+                };
+                let (ax2, ay2, ax, ay) = if abs {
+                    (x2, y2, x, y)
+                } else {
+                    (cx + x2, cy + y2, cx + x, cy + y)
+                };
+                let (tx1, ty1) = transform.apply(ax1, ay1);
+                let (tx2, ty2) = transform.apply(ax2, ay2);
+                let (tx, ty) = transform.apply(ax, ay);
+                cmds.push(PathCmd::CubicTo(tx1, ty1, tx2, ty2, tx, ty));
+                last_cubic_ctrl = Some((ax2, ay2));
+                last_quad_ctrl = None;
+                cx = ax;
+                cy = ay;
+            }
+            PathSegment::Quadratic { abs, x1, y1, x, y } => {
+                let (ax1, ay1, ax, ay) = if abs {
+                    (x1, y1, x, y)
+                } else {
+                    (cx + x1, cy + y1, cx + x, cy + y)
+                };
+                let (tx1, ty1) = transform.apply(ax1, ay1);
+                let (tx, ty) = transform.apply(ax, ay);
+                cmds.push(PathCmd::QuadTo(tx1, ty1, tx, ty));
+                last_quad_ctrl = Some((ax1, ay1));
+                last_cubic_ctrl = None;
+                cx = ax;
+                cy = ay;
+            }
+            PathSegment::SmoothQuadratic { abs, x, y } => {
+                let (ax1, ay1) = match last_quad_ctrl {
+                    Some((lx, ly)) => (2.0 * cx - lx, 2.0 * cy - ly),
+                    None => (cx, cy),
+                };
+                let (ax, ay) = if abs { (x, y) } else { (cx + x, cy + y) };
+                let (tx1, ty1) = transform.apply(ax1, ay1);
+                let (tx, ty) = transform.apply(ax, ay);
+                cmds.push(PathCmd::QuadTo(tx1, ty1, tx, ty));
+                last_quad_ctrl = Some((ax1, ay1));
+                last_cubic_ctrl = None;
+                cx = ax;
+                cy = ay;
+            }
+            PathSegment::EllipticalArc {
+                abs,
+                rx,
+                ry,
+                x_axis_rotation,
+                large_arc,
+                sweep,
+                x,
+                y,
+            } => {
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                for (c1, c2, end) in arc_to_cubics(
+                    (cx, cy),
+                    (nx, ny),
+                    rx,
+                    ry,
+                    x_axis_rotation,
+                    large_arc,
+                    sweep,
+                ) {
+                    let (tx1, ty1) = transform.apply(c1.0, c1.1);
+                    let (tx2, ty2) = transform.apply(c2.0, c2.1);
+                    let (tx, ty) = transform.apply(end.0, end.1);
+                    cmds.push(PathCmd::CubicTo(tx1, ty1, tx2, ty2, tx, ty));
+                }
+                cx = nx;
+                cy = ny;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
+            }
+            PathSegment::ClosePath { .. } => {
+                cmds.push(PathCmd::Close);
+                cx = sx;
+                cy = sy;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
+            }
+        }
+    }
+
+    Ok(cmds)
+}
+
+#[allow(clippy::type_complexity)]
+fn arc_to_cubics(
+    start: (f64, f64),
+    end: (f64, f64),
+    mut rx: f64,
+    mut ry: f64,
+    x_axis_rotation_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+) -> Vec<((f64, f64), (f64, f64), (f64, f64))> {
+    if (start.0 - end.0).abs() < 1e-9 && (start.1 - end.1).abs() < 1e-9 {
+        return Vec::new();
+    }
+    rx = rx.abs();
+    ry = ry.abs();
+    if rx < 1e-9 || ry < 1e-9 {
+        return vec![(start, end, end)];
+    }
+
+    let phi = x_axis_rotation_deg.to_radians();
+    let (sin_phi, cos_phi) = phi.sin_cos();
+
+    let dx2 = (start.0 - end.0) * 0.5;
+    let dy2 = (start.1 - end.1) * 0.5;
+    let x1p = cos_phi * dx2 + sin_phi * dy2;
+    let y1p = -sin_phi * dx2 + cos_phi * dy2;
+
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    let x1p2 = x1p * x1p;
+    let y1p2 = y1p * y1p;
+    let num = (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0);
+    let den = (rx2 * y1p2 + ry2 * x1p2).max(1e-12);
+    let factor = (num / den).sqrt() * if large_arc == sweep { -1.0 } else { 1.0 };
+
+    let cxp = factor * (rx * y1p / ry);
+    let cyp = factor * (-ry * x1p / rx);
+
+    let cx = cos_phi * cxp - sin_phi * cyp + (start.0 + end.0) * 0.5;
+    let cy = sin_phi * cxp + cos_phi * cyp + (start.1 + end.1) * 0.5;
+
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+
+    let theta1 = vec_angle(1.0, 0.0, ux, uy);
+    let mut dtheta = vec_angle(ux, uy, vx, vy);
+    if !sweep && dtheta > 0.0 {
+        dtheta -= 2.0 * PI;
+    } else if sweep && dtheta < 0.0 {
+        dtheta += 2.0 * PI;
+    }
+
+    let segments = (dtheta.abs() / (PI * 0.5)).ceil().max(1.0) as usize;
+    let delta = dtheta / (segments as f64);
+    let t = (4.0 / 3.0) * (delta * 0.25).tan();
+
+    let mut out = Vec::with_capacity(segments);
+    let mut angle = theta1;
+    for _ in 0..segments {
+        let next_angle = angle + delta;
+        let (s1, c1) = angle.sin_cos();
+        let (s2, c2) = next_angle.sin_cos();
+
+        let p1 = (c1 - t * s1, s1 + t * c1);
+        let p2 = (c2 + t * s2, s2 - t * c2);
+        let p3 = (c2, s2);
+
+        let to_world = |(px, py): (f64, f64)| -> (f64, f64) {
+            let ex = rx * px;
+            let ey = ry * py;
+            (
+                cos_phi * ex - sin_phi * ey + cx,
+                sin_phi * ex + cos_phi * ey + cy,
+            )
+        };
+
+        out.push((to_world(p1), to_world(p2), to_world(p3)));
+        angle = next_angle;
+    }
+
+    out
+}
+
+fn vec_angle(ux: f64, uy: f64, vx: f64, vy: f64) -> f64 {
+    let dot = ux * vx + uy * vy;
+    let det = ux * vy - uy * vx;
+    det.atan2(dot)
+}
+
+fn path_bounds(cmds: &[PathCmd]) -> Option<(f64, f64, f64, f64)> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    let mut include = |x: f64, y: f64| {
+        if x.is_finite() && y.is_finite() {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    };
+
+    for cmd in cmds {
+        match *cmd {
+            PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => include(x, y),
+            PathCmd::QuadTo(x1, y1, x, y) => {
+                include(x1, y1);
+                include(x, y);
+            }
+            PathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
+                include(x1, y1);
+                include(x2, y2);
+                include(x, y);
+            }
+            PathCmd::Close => {}
+        }
+    }
+
+    if min_x.is_finite() {
+        Some((min_x, min_y, max_x, max_y))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_basic_shapes_path_and_text_to_drawingml() {
+        let svg = r##"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <rect id="bg" x="0" y="0" width="1280" height="720" fill="#0F172A"/>
+              <rect id="card" x="80" y="120" width="500" height="240" rx="16" fill="#1E293B" stroke="#38BDF8" stroke-width="3"/>
+              <circle id="dot" cx="900" cy="240" r="80" fill="#F97316" fill-opacity="0.8"/>
+              <ellipse id="oval" cx="900" cy="500" rx="120" ry="60" fill="#22C55E"/>
+              <line id="divider" x1="80" y1="420" x2="580" y2="420" stroke="#94A3B8" stroke-width="2" stroke-dasharray="6,4"/>
+              <polygon id="tri" points="100,500 180,620 20,620" fill="#EAB308"/>
+              <path id="curve" d="M 240 520 C 300 460, 420 460, 480 520 Z" fill="#A855F7"/>
+              <g transform="translate(80, 40)">
+                <text id="title" x="0" y="40" font-size="36" font-weight="bold" fill="#FFFFFF">
+                  <tspan>rust-pptx Demo</tspan>
+                </text>
+              </g>
+            </svg>
+        "##;
+
+        let xml_bytes = svg_to_slide_xml(svg).expect("convert svg to slide xml");
+        let xml = String::from_utf8(xml_bytes).expect("utf-8 xml");
+
+        assert!(xml.contains(r#"prst="rect""#));
+        assert!(xml.contains(r#"prst="roundRect""#));
+        assert!(xml.contains(r#"prst="ellipse""#));
+        assert!(xml.contains("<a:custGeom>"));
+        assert!(xml.contains("<a:cubicBezTo>"));
+        assert!(xml.contains(r#"txBox="1""#));
+        assert!(xml.contains("rust-pptx Demo"));
+        assert!(xml.contains(r#"val="0F172A""#));
+        assert!(xml.contains(r#"val="38BDF8""#));
+        assert!(xml.contains(r#"val="80000""#));
+        assert!(xml.contains(r#"val="dash""#));
+    }
+}
