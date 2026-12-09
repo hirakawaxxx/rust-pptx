@@ -13,15 +13,15 @@
 ## 3. 許可要素（MVP）
 | カテゴリ | 要素 | DrawingML 変換の扱い |
 |---|---|---|
-| 構造・メタデータ | `svg`, `defs`, `g`, `a`, `title`, `desc` | `<g>` はスタイルと `transform` を子要素へ継承 |
-| 基本図形 | `rect`, `circle`, `ellipse` | ネイティブプリセット図形（`rect` / `roundRect` / `ellipse`） |
+| 構造・メタデータ | `svg`, `defs`, `g`, `a`, `title`, `desc` | `<g>` はスタイルと `transform` を子要素へ継承、`<a href="https://...">` は DrawingML 外部リンク（`a:hlinkClick`）へ変換 |
+| 基本図形 | `rect`, `circle`, `ellipse` | ネイティブプリセット図形（`rect` / `roundRect` / `ellipse`、回転時は 3 次ベジェ曲線へ厳密変換） |
 | 線・パス | `line`, `polygon`, `polyline`, `path` | ネイティブカスタム図形（`a:custGeom`、楕円弧含む） |
-| テキスト | `text`, `tspan` | ネイティブテキストボックス（`p:sp txBox="1"` + `p:txBody`） |
-| 画像 | `image` | `ppt/media/` 埋め込み + `<p:pic>`（PNG / JPEG / GIF の data URI またはローカルファイル） |
-| グラデーション・定義 | `linearGradient`, `radialGradient`, `stop`, `clipPath`, `use` | `fill="url(#id)"` を `<a:gradFill>` へ変換 |
+| テキスト | `text`, `tspan` | ネイティブテキストボックス（`p:sp txBox="1"` + `p:txBody`、全角/半角幅推定および独立 `tspan x/y` 対応） |
+| 画像 | `image` | `ppt/media/` 埋め込み + `<p:pic>`（PNG / JPEG / GIF の data URI または `project_dir` 内のローカルファイル） |
+| グラデーション・定義 | `linearGradient`, `radialGradient`, `stop`, `use` | `fill="url(#id)"` を `<a:gradFill>`、`<use href="#id">` を対象要素展開へ変換 |
 
 ## 4. 禁止事項
-- 許可リスト外の要素: `foreignObject`, `script`, `style`, `filter`, `fe*`, `animate*`, `mask`, `pattern`, `marker`, `switch`, `iframe` 等。
+- 許可リスト外の要素: `foreignObject`, `script`, `style`, `filter`, `fe*`, `animate*`, `clipPath`, `mask`, `pattern`, `marker`, `switch`, `iframe` 等。
 - イベントハンドラ属性: `onclick`, `onload` など `on` で始まる属性全般。
 - `javascript:` スキームを含む `href` / `xlink:href`。
 

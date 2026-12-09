@@ -26,7 +26,6 @@ pub const ALLOWED_ELEMENTS: &[&str] = &[
     "linearGradient",
     "radialGradient",
     "stop",
-    "clipPath",
     "use",
 ];
 
@@ -360,5 +359,23 @@ mod tests {
         let report = validate_svg(broken);
         assert!(!report.valid);
         assert!(report.errors.iter().any(|e| e.code == "xml_parse_error"));
+    }
+
+    #[test]
+    fn rejects_unsupported_clip_path_fail_closed() {
+        let svg = r#"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <defs><clipPath id="c"><rect width="100" height="100"/></clipPath></defs>
+              <rect width="100" height="100"/>
+            </svg>
+        "#;
+        let report = validate_svg(svg);
+        assert!(!report.valid);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.code == "disallowed_element" && e.element.as_deref() == Some("clipPath"))
+        );
     }
 }

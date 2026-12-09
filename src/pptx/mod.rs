@@ -15,7 +15,8 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::store::{ExportRecord, RecordExportInput, SlideWithRevision, Store, ValidationStatus};
 
 pub use drawingml::{
-    ConvertedSlide, EmbeddedImage, svg_to_slide, svg_to_slide_with_base, svg_to_slide_xml,
+    ConvertedSlide, EmbeddedImage, ExternalHyperlink, svg_to_slide, svg_to_slide_with_base,
+    svg_to_slide_xml,
 };
 
 /// Standard 16:9 slide width in EMU (1280px * 9525 EMU/px).
@@ -53,6 +54,8 @@ const REL_NOTES_SLIDE: &str =
 const REL_NOTES_MASTER: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster";
 const REL_IMAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+const REL_HYPERLINK: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
 const REL_THEME: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
 const REL_PRES_PROPS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps";
@@ -71,6 +74,7 @@ pub struct SlideInput {
 struct PreparedSlide {
     xml: Vec<u8>,
     images: Vec<EmbeddedImage>,
+    hyperlinks: Vec<ExternalHyperlink>,
     notes: Option<String>,
 }
 
@@ -80,6 +84,7 @@ pub fn build_minimal_pptx_bytes() -> Result<Vec<u8>> {
     let slides = vec![PreparedSlide {
         xml: blank_slide_xml()?,
         images: Vec::new(),
+        hyperlinks: Vec::new(),
         notes: None,
     }];
     write_pptx_with_prepared_slides(&mut cursor, &slides)?;
@@ -121,6 +126,7 @@ pub fn build_pptx_from_svgs_with_base(
         prepared.push(PreparedSlide {
             xml: converted.xml,
             images: converted.images,
+            hyperlinks: converted.hyperlinks,
             notes,
         });
     }
@@ -404,7 +410,7 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
         entries.push((format!("ppt/slides/slide{num}.xml"), slide.xml.clone()));
         entries.push((
             format!("ppt/slides/_rels/slide{num}.xml.rels"),
-            slide_rels_xml(num, slide.notes.is_some(), &slide.images)?,
+            slide_rels_xml(num, slide.notes.is_some(), &slide.images, &slide.hyperlinks)?,
         ));
 
         for img in &slide.images {
@@ -446,17 +452,28 @@ fn new_xml_writer() -> Result<Writer<Cursor<Vec<u8>>>> {
 }
 
 fn write_relationships(rels: &[(&str, &str, &str)]) -> Result<Vec<u8>> {
+    let ext: Vec<(&str, &str, &str, Option<&str>)> = rels
+        .iter()
+        .map(|&(id, rel_type, target)| (id, rel_type, target, None))
+        .collect();
+    write_relationships_ext(&ext)
+}
+
+fn write_relationships_ext(rels: &[(&str, &str, &str, Option<&str>)]) -> Result<Vec<u8>> {
     let mut writer = new_xml_writer()?;
 
     let mut root = BytesStart::new("Relationships");
     root.push_attribute(("xmlns", NS_PACKAGE_RELS));
     writer.write_event(Event::Start(root))?;
 
-    for &(id, rel_type, target) in rels {
+    for &(id, rel_type, target, target_mode) in rels {
         let mut rel = BytesStart::new("Relationship");
         rel.push_attribute(("Id", id));
         rel.push_attribute(("Type", rel_type));
         rel.push_attribute(("Target", target));
+        if let Some(mode) = target_mode {
+            rel.push_attribute(("TargetMode", mode));
+        }
         writer.write_event(Event::Empty(rel))?;
     }
 
@@ -642,11 +659,17 @@ fn notes_master_rels_xml() -> Result<Vec<u8>> {
     write_relationships(&[("rId1", REL_THEME, "../theme/theme1.xml")])
 }
 
-fn slide_rels_xml(slide_num: usize, has_notes: bool, images: &[EmbeddedImage]) -> Result<Vec<u8>> {
-    let mut owned: Vec<(String, &'static str, String)> = vec![(
+fn slide_rels_xml(
+    slide_num: usize,
+    has_notes: bool,
+    images: &[EmbeddedImage],
+    hyperlinks: &[ExternalHyperlink],
+) -> Result<Vec<u8>> {
+    let mut owned: Vec<(String, &'static str, String, Option<&'static str>)> = vec![(
         "rId1".to_string(),
         REL_SLIDE_LAYOUT,
         "../slideLayouts/slideLayout1.xml".to_string(),
+        None,
     )];
 
     if has_notes {
@@ -654,6 +677,7 @@ fn slide_rels_xml(slide_num: usize, has_notes: bool, images: &[EmbeddedImage]) -
             "rId2".to_string(),
             REL_NOTES_SLIDE,
             format!("../notesSlides/notesSlide{slide_num}.xml"),
+            None,
         ));
     }
 
@@ -662,14 +686,24 @@ fn slide_rels_xml(slide_num: usize, has_notes: bool, images: &[EmbeddedImage]) -
             img.rel_id.clone(),
             REL_IMAGE,
             format!("../media/{}", img.media_name),
+            None,
         ));
     }
 
-    let borrowed: Vec<(&str, &str, &str)> = owned
+    for link in hyperlinks {
+        owned.push((
+            link.rel_id.clone(),
+            REL_HYPERLINK,
+            link.target_url.clone(),
+            Some("External"),
+        ));
+    }
+
+    let borrowed: Vec<(&str, &str, &str, Option<&str>)> = owned
         .iter()
-        .map(|(id, rel_type, target)| (id.as_str(), *rel_type, target.as_str()))
+        .map(|(id, rel_type, target, mode)| (id.as_str(), *rel_type, target.as_str(), *mode))
         .collect();
-    write_relationships(&borrowed)
+    write_relationships_ext(&borrowed)
 }
 
 fn notes_slide_rels_xml(slide_num: usize) -> Result<Vec<u8>> {

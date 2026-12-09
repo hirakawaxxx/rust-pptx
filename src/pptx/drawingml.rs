@@ -31,11 +31,19 @@ pub struct EmbeddedImage {
     pub bytes: Vec<u8>,
 }
 
+/// External hyperlink extracted from an SVG `<a href="...">` element for `slideN.xml.rels`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalHyperlink {
+    pub rel_id: String,
+    pub target_url: String,
+}
+
 /// Output of converting a single SVG slide into PresentationML XML plus embedded media.
 #[derive(Debug, Clone)]
 pub struct ConvertedSlide {
     pub xml: Vec<u8>,
     pub images: Vec<EmbeddedImage>,
+    pub hyperlinks: Vec<ExternalHyperlink>,
 }
 
 #[derive(Debug, Clone)]
@@ -365,13 +373,17 @@ enum PathCmd {
     Close,
 }
 
-struct SlideBuilder<'a> {
+struct SlideBuilder<'a, 'b> {
     writer: Writer<Cursor<Vec<u8>>>,
     view_box: ViewBox,
     next_shape_id: u32,
     slide_index: usize,
     gradients: HashMap<String, GradientDef>,
     images: Vec<EmbeddedImage>,
+    hyperlinks: Vec<ExternalHyperlink>,
+    active_link_rid: Option<String>,
+    id_map: HashMap<String, Node<'b, 'b>>,
+    use_stack: Vec<String>,
     allowed_base_dir: Option<&'a Path>,
 }
 
@@ -404,6 +416,7 @@ pub fn svg_to_slide_with_base(
 
     let view_box = parse_root_viewbox(root);
     let gradients = collect_gradients(root);
+    let id_map = collect_nodes_by_id(root);
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer.write_event(Event::Decl(BytesDecl::new(
         "1.0",
@@ -453,6 +466,10 @@ pub fn svg_to_slide_with_base(
         slide_index,
         gradients,
         images: Vec::new(),
+        hyperlinks: Vec::new(),
+        active_link_rid: None,
+        id_map,
+        use_stack: Vec::new(),
         allowed_base_dir,
     };
 
@@ -463,7 +480,10 @@ pub fn svg_to_slide_with_base(
     }
 
     let SlideBuilder {
-        mut writer, images, ..
+        mut writer,
+        images,
+        hyperlinks,
+        ..
     } = builder;
     writer.write_event(Event::End(BytesEnd::new("p:spTree")))?;
     writer.write_event(Event::End(BytesEnd::new("p:cSld")))?;
@@ -476,19 +496,40 @@ pub fn svg_to_slide_with_base(
     Ok(ConvertedSlide {
         xml: writer.into_inner().into_inner(),
         images,
+        hyperlinks,
     })
 }
 
-impl SlideBuilder<'_> {
+impl<'b> SlideBuilder<'_, 'b> {
     fn alloc_id(&mut self) -> u32 {
         let id = self.next_shape_id;
         self.next_shape_id += 1;
         id
     }
 
+    fn register_hyperlink(&mut self, url: &str) -> Option<String> {
+        let trimmed = url.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !(lower.starts_with("https://")
+            || lower.starts_with("http://")
+            || lower.starts_with("mailto:"))
+        {
+            return None;
+        }
+        if let Some(existing) = self.hyperlinks.iter().find(|h| h.target_url == trimmed) {
+            return Some(existing.rel_id.clone());
+        }
+        let rel_id = format!("rId{}", 1000 + self.hyperlinks.len() + 1);
+        self.hyperlinks.push(ExternalHyperlink {
+            rel_id: rel_id.clone(),
+            target_url: trimmed.to_string(),
+        });
+        Some(rel_id)
+    }
+
     fn emit_node(
         &mut self,
-        node: Node<'_, '_>,
+        node: Node<'b, 'b>,
         parent_style: &StyleState,
         parent_transform: Affine2D,
     ) -> Result<()> {
@@ -504,11 +545,29 @@ impl SlideBuilder<'_> {
         let transform = parent_transform.multiply(parse_transform_attr(node));
 
         match tag {
-            "g" | "a" | "svg" => {
+            "g" | "svg" => {
                 for child in node.children().filter(|n| n.is_element()) {
                     self.emit_node(child, &style, transform)?;
                 }
             }
+            "a" => {
+                let href = find_href_attr(node);
+                let prev_link = self.active_link_rid.clone();
+                if let Some(url) = href
+                    && let Some(rid) = self.register_hyperlink(url)
+                {
+                    self.active_link_rid = Some(rid);
+                }
+                let result: Result<()> = (|| {
+                    for child in node.children().filter(|n| n.is_element()) {
+                        self.emit_node(child, &style, transform)?;
+                    }
+                    Ok(())
+                })();
+                self.active_link_rid = prev_link;
+                result?;
+            }
+            "use" => self.emit_use(node, &style, transform)?,
             "rect" => self.emit_rect(node, &style, transform)?,
             "circle" => self.emit_circle(node, &style, transform)?,
             "ellipse" => self.emit_ellipse(node, &style, transform)?,
@@ -522,6 +581,45 @@ impl SlideBuilder<'_> {
         }
 
         Ok(())
+    }
+
+    fn emit_use(
+        &mut self,
+        node: Node<'b, 'b>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        const MAX_USE_DEPTH: usize = 8;
+        let Some(href) = find_href_attr(node) else {
+            return Ok(());
+        };
+        let Some(target_id) = href.strip_prefix('#').filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        if self.use_stack.len() >= MAX_USE_DEPTH || self.use_stack.iter().any(|id| id == target_id)
+        {
+            return Ok(());
+        }
+        let Some(&target_node) = self.id_map.get(target_id) else {
+            return Ok(());
+        };
+
+        let dx = attr_f64(node, "x").unwrap_or(0.0);
+        let dy = attr_f64(node, "y").unwrap_or(0.0);
+        let offset = Affine2D {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: dx,
+            f: dy,
+        };
+        let combined = transform.multiply(offset);
+
+        self.use_stack.push(target_id.to_string());
+        let res = self.emit_node(target_node, style, combined);
+        self.use_stack.pop();
+        res
     }
 
     fn emit_rect(
@@ -656,6 +754,37 @@ impl SlideBuilder<'_> {
         style: &StyleState,
         transform: Affine2D,
     ) -> Result<()> {
+        if !transform.is_axis_aligned_positive_scale() {
+            // Exact 4-segment cubic Bezier approximation transformed by arbitrary affine matrix
+            // (handles rotation, skew, non-uniform scale, and reflection without distortion).
+            const KAPPA: f64 = 0.552_284_749_830_793_6;
+            let kx = rx * KAPPA;
+            let ky = ry * KAPPA;
+
+            let p0 = transform.apply(cx + rx, cy);
+            let c1 = transform.apply(cx + rx, cy + ky);
+            let c2 = transform.apply(cx + kx, cy + ry);
+            let p1 = transform.apply(cx, cy + ry);
+            let c3 = transform.apply(cx - kx, cy + ry);
+            let c4 = transform.apply(cx - rx, cy + ky);
+            let p2 = transform.apply(cx - rx, cy);
+            let c5 = transform.apply(cx - rx, cy - ky);
+            let c6 = transform.apply(cx - kx, cy - ry);
+            let p3 = transform.apply(cx, cy - ry);
+            let c7 = transform.apply(cx + kx, cy - ry);
+            let c8 = transform.apply(cx + rx, cy - ky);
+
+            let cmds = vec![
+                PathCmd::MoveTo(p0.0, p0.1),
+                PathCmd::CubicTo(c1.0, c1.1, c2.0, c2.1, p1.0, p1.1),
+                PathCmd::CubicTo(c3.0, c3.1, c4.0, c4.1, p2.0, p2.1),
+                PathCmd::CubicTo(c5.0, c5.1, c6.0, c6.1, p3.0, p3.1),
+                PathCmd::CubicTo(c7.0, c7.1, c8.0, c8.1, p0.0, p0.1),
+                PathCmd::Close,
+            ];
+            return self.write_custom_path_shape(name, &cmds, style, transform.avg_scale());
+        }
+
         let (x0, y0) = transform.apply(cx - rx, cy - ry);
         let (x1, y1) = transform.apply(cx + rx, cy + ry);
         let min_x = x0.min(x1);
@@ -762,9 +891,11 @@ impl SlideBuilder<'_> {
     ) -> Result<()> {
         let base_x = attr_f64(node, "x").unwrap_or(0.0);
         let base_y = attr_f64(node, "y").unwrap_or(0.0);
+        let base_name = node.attribute("id").unwrap_or("TextBox");
 
         let mut paragraphs: Vec<Vec<(String, StyleState)>> = Vec::new();
         let mut current_para: Vec<(String, StyleState)> = Vec::new();
+        let mut positioned_spans: Vec<(f64, f64, String, StyleState)> = Vec::new();
 
         for child in node.children() {
             if child.is_text() {
@@ -774,40 +905,73 @@ impl SlideBuilder<'_> {
                 }
             } else if child.is_element() && child.tag_name().name() == "tspan" {
                 let tspan_style = style.apply_node(child);
-                let starts_new_line = !current_para.is_empty()
-                    && (attr_f64(child, "dy").is_some_and(|dy| dy > 0.0)
-                        || attr_f64(child, "y").is_some_and(|y| (y - base_y).abs() > 1e-3));
-                if starts_new_line {
-                    paragraphs.push(std::mem::take(&mut current_para));
-                }
                 let text: String = child
                     .descendants()
                     .filter(|n| n.is_text())
                     .filter_map(|n| n.text())
                     .collect();
-                if !text.is_empty() {
-                    current_para.push((text, tspan_style));
+                if text.is_empty() {
+                    continue;
                 }
+
+                let explicit_x = attr_f64(child, "x");
+                let explicit_y = attr_f64(child, "y");
+                let has_distinct_x = explicit_x.is_some_and(|x| (x - base_x).abs() > 1e-3);
+                if has_distinct_x {
+                    let tx = explicit_x.unwrap_or(base_x);
+                    let ty = explicit_y.unwrap_or(base_y);
+                    positioned_spans.push((tx, ty, text, tspan_style));
+                    continue;
+                }
+
+                let starts_new_line = !current_para.is_empty()
+                    && (attr_f64(child, "dy").is_some_and(|dy| dy > 0.0)
+                        || explicit_y.is_some_and(|y| (y - base_y).abs() > 1e-3));
+                if starts_new_line {
+                    paragraphs.push(std::mem::take(&mut current_para));
+                }
+                current_para.push((text, tspan_style));
             }
         }
         if !current_para.is_empty() {
             paragraphs.push(current_para);
         }
-        if paragraphs.is_empty() {
-            return Ok(());
+
+        if !paragraphs.is_empty() {
+            self.write_text_box(base_name, base_x, base_y, style, &paragraphs, transform)?;
         }
 
+        for (idx, (sx, sy, text, span_style)) in positioned_spans.into_iter().enumerate() {
+            let span_name = format!("{base_name}_span{}", idx + 1);
+            let single = vec![vec![(text, span_style.clone())]];
+            self.write_text_box(&span_name, sx, sy, &span_style, &single, transform)?;
+        }
+
+        Ok(())
+    }
+
+    fn write_text_box(
+        &mut self,
+        name: &str,
+        base_x: f64,
+        base_y: f64,
+        style: &StyleState,
+        paragraphs: &[Vec<(String, StyleState)>],
+        transform: Affine2D,
+    ) -> Result<()> {
         let (tx, ty) = transform.apply(base_x, base_y);
         let scale = transform.avg_scale();
         let font_px = style.font_size * scale;
 
-        let max_chars = paragraphs
+        let max_line_w = paragraphs
             .iter()
-            .map(|p| p.iter().map(|(t, _)| t.chars().count()).sum::<usize>())
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let est_w = ((max_chars as f64) * font_px * 0.72 + font_px * 1.2).max(font_px * 2.0);
+            .map(|p| {
+                p.iter()
+                    .map(|(t, s)| estimate_text_width_px(t, s.font_size * scale))
+                    .sum::<f64>()
+            })
+            .fold(0.0_f64, f64::max);
+        let est_w = (max_line_w + font_px * 0.8).max(font_px * 2.0);
         let est_h = (paragraphs.len() as f64) * font_px * 1.35;
 
         // SVG text y is the baseline; shift upward by ~0.85 * font_px for top-left box origin.
@@ -819,7 +983,6 @@ impl SlideBuilder<'_> {
         };
 
         let shape_id = self.alloc_id().to_string();
-        let name = node.attribute("id").unwrap_or("TextBox");
 
         self.writer
             .write_event(Event::Start(BytesStart::new("p:sp")))?;
@@ -827,10 +990,7 @@ impl SlideBuilder<'_> {
         // p:nvSpPr
         self.writer
             .write_event(Event::Start(BytesStart::new("p:nvSpPr")))?;
-        let mut c_nv_pr = BytesStart::new("p:cNvPr");
-        c_nv_pr.push_attribute(("id", shape_id.as_str()));
-        c_nv_pr.push_attribute(("name", name));
-        self.writer.write_event(Event::Empty(c_nv_pr))?;
+        self.write_c_nv_pr(&shape_id, name)?;
         let mut c_nv_sp_pr = BytesStart::new("p:cNvSpPr");
         c_nv_sp_pr.push_attribute(("txBox", "1"));
         self.writer.write_event(Event::Empty(c_nv_sp_pr))?;
@@ -921,7 +1081,7 @@ impl SlideBuilder<'_> {
                 self.writer
                     .write_event(Event::Start(BytesStart::new("a:t")))?;
                 self.writer
-                    .write_event(Event::Text(BytesText::new(&run_text)))?;
+                    .write_event(Event::Text(BytesText::new(run_text)))?;
                 self.writer.write_event(Event::End(BytesEnd::new("a:t")))?;
 
                 self.writer.write_event(Event::End(BytesEnd::new("a:r")))?;
@@ -982,10 +1142,7 @@ impl SlideBuilder<'_> {
         // p:nvPicPr
         self.writer
             .write_event(Event::Start(BytesStart::new("p:nvPicPr")))?;
-        let mut c_nv_pr = BytesStart::new("p:cNvPr");
-        c_nv_pr.push_attribute(("id", shape_id.as_str()));
-        c_nv_pr.push_attribute(("name", name));
-        self.writer.write_event(Event::Empty(c_nv_pr))?;
+        self.write_c_nv_pr(&shape_id, name)?;
         self.writer
             .write_event(Event::Start(BytesStart::new("p:cNvPicPr")))?;
         let mut pic_locks = BytesStart::new("a:picLocks");
@@ -1201,13 +1358,27 @@ impl SlideBuilder<'_> {
         Ok(())
     }
 
-    fn write_nv_sp_pr(&mut self, id: &str, name: &str) -> Result<()> {
-        self.writer
-            .write_event(Event::Start(BytesStart::new("p:nvSpPr")))?;
+    fn write_c_nv_pr(&mut self, id: &str, name: &str) -> Result<()> {
         let mut c_nv_pr = BytesStart::new("p:cNvPr");
         c_nv_pr.push_attribute(("id", id));
         c_nv_pr.push_attribute(("name", name));
-        self.writer.write_event(Event::Empty(c_nv_pr))?;
+        if let Some(ref rid) = self.active_link_rid {
+            self.writer.write_event(Event::Start(c_nv_pr))?;
+            let mut hlink = BytesStart::new("a:hlinkClick");
+            hlink.push_attribute(("r:id", rid.as_str()));
+            self.writer.write_event(Event::Empty(hlink))?;
+            self.writer
+                .write_event(Event::End(BytesEnd::new("p:cNvPr")))?;
+        } else {
+            self.writer.write_event(Event::Empty(c_nv_pr))?;
+        }
+        Ok(())
+    }
+
+    fn write_nv_sp_pr(&mut self, id: &str, name: &str) -> Result<()> {
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:nvSpPr")))?;
+        self.write_c_nv_pr(id, name)?;
         self.writer
             .write_event(Event::Empty(BytesStart::new("p:cNvSpPr")))?;
         self.writer
@@ -2009,6 +2180,35 @@ fn decode_image_source(
     Ok((bytes, ext, mime))
 }
 
+fn collect_nodes_by_id<'b>(root: Node<'b, 'b>) -> HashMap<String, Node<'b, 'b>> {
+    let mut map = HashMap::new();
+    for node in root.descendants().filter(|n| n.is_element()) {
+        if let Some(id) = node.attribute("id").filter(|s| !s.is_empty()) {
+            map.insert(id.to_string(), node);
+        }
+    }
+    map
+}
+
+fn find_href_attr<'b>(node: Node<'b, 'b>) -> Option<&'b str> {
+    node.attributes()
+        .find(|a| a.name() == "href")
+        .map(|a| a.value().trim())
+        .filter(|v| !v.is_empty())
+}
+
+fn estimate_text_width_px(text: &str, font_px: f64) -> f64 {
+    text.chars()
+        .map(|ch| {
+            if ch.is_ascii() {
+                font_px * 0.62
+            } else {
+                font_px * 1.02
+            }
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2087,5 +2287,61 @@ mod tests {
         assert!(xml.contains(r#"val="38BDF8""#));
         assert!(xml.contains(r#"val="80000""#));
         assert!(xml.contains(r#"val="dash""#));
+    }
+
+    #[test]
+    fn converts_use_hyperlinks_rotated_ellipse_cjk_width_and_positioned_tspan() {
+        let svg = r##"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <defs>
+                <rect id="badge" width="120" height="40" rx="8" fill="#FF6422"/>
+                <g id="loopA"><use href="#loopB"/></g>
+                <g id="loopB"><use href="#loopA"/></g>
+              </defs>
+              <use href="#badge" x="100" y="50"/>
+              <use href="#loopA"/>
+              <a href="https://example.com/docs">
+                <rect id="linkBtn" x="260" y="50" width="180" height="44" fill="#1E293B"/>
+              </a>
+              <ellipse id="rotOval" cx="640" cy="360" rx="120" ry="50" transform="rotate(30 640 360)" fill="#38BDF8"/>
+              <text id="jpTitle" x="80" y="200" font-size="32" fill="#FFFFFF">日本語タイトル設計確認</text>
+              <text id="multiCol" x="80" y="300" font-size="20" fill="#FFFFFF">
+                <tspan x="80" y="300">Col A</tspan>
+                <tspan x="420" y="300">Col B</tspan>
+              </text>
+            </svg>
+        "##;
+
+        let converted = svg_to_slide(svg, 1).expect("convert slide");
+        let xml = String::from_utf8(converted.xml).expect("utf-8 xml");
+
+        // <use> expanded badge at x=100 -> 952500 EMU
+        assert!(xml.contains(r#"name="badge""#));
+        assert!(xml.contains(r#"x="952500""#));
+
+        // <a href> emitted hlinkClick and external hyperlink record
+        assert_eq!(converted.hyperlinks.len(), 1);
+        assert_eq!(
+            converted.hyperlinks[0].target_url,
+            "https://example.com/docs"
+        );
+        assert!(xml.contains(&format!(
+            r#"<a:hlinkClick r:id="{}"/>"#,
+            converted.hyperlinks[0].rel_id
+        )));
+
+        // Rotated ellipse emitted as cubic Bezier custom geometry instead of axis-aligned preset
+        assert!(xml.contains(r#"name="rotOval""#));
+        assert!(xml.contains("<a:cubicBezTo>"));
+
+        // CJK text width estimation > ASCII equivalent (10 chars * 32px * 1.02 + pad > 320px)
+        let jp_w = estimate_text_width_px("日本語タイトル設計確認", 32.0);
+        let en_w = estimate_text_width_px("ABCDEFGHIJ", 32.0);
+        assert!(jp_w > en_w * 1.5);
+
+        // Positioned <tspan x="420"> emitted as independent text box
+        assert!(xml.contains(r#"name="multiCol_span1""#));
+        assert!(xml.contains("Col A"));
+        assert!(xml.contains("Col B"));
     }
 }
