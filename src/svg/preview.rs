@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use resvg::tiny_skia::{Pixmap, Transform};
-use resvg::usvg::{Options, Tree, fontdb};
+use resvg::usvg::{Tree, fontdb};
 
 /// Options for rendering an SVG slide into a PNG preview.
 #[derive(Debug, Clone, Copy)]
@@ -57,10 +57,7 @@ pub fn render_svg_to_png_with_fontdb(
         bail!("render scale must be a finite positive number, got {scale}");
     }
 
-    let usvg_options = Options {
-        fontdb,
-        ..Options::default()
-    };
+    let usvg_options = super::safe_usvg_options(fontdb);
 
     let tree = Tree::from_str(svg, &usvg_options).context("failed to parse SVG for rendering")?;
     let size = tree.size();

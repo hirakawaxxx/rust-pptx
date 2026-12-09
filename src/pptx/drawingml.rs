@@ -365,13 +365,14 @@ enum PathCmd {
     Close,
 }
 
-struct SlideBuilder {
+struct SlideBuilder<'a> {
     writer: Writer<Cursor<Vec<u8>>>,
     view_box: ViewBox,
     next_shape_id: u32,
     slide_index: usize,
     gradients: HashMap<String, GradientDef>,
     images: Vec<EmbeddedImage>,
+    allowed_base_dir: Option<&'a Path>,
 }
 
 /// Converts a validated SVG slide document into PresentationML (`ppt/slides/slideN.xml`) bytes.
@@ -380,7 +381,18 @@ pub fn svg_to_slide_xml(svg: &str) -> Result<Vec<u8>> {
 }
 
 /// Converts a validated SVG slide document into PresentationML XML and embedded media assets.
+/// Only `data:` URI images are allowed by default (fail-closed against local file reads).
 pub fn svg_to_slide(svg: &str, slide_index: usize) -> Result<ConvertedSlide> {
+    svg_to_slide_with_base(svg, slide_index, None)
+}
+
+/// Converts a validated SVG slide document, optionally allowing local `<image>` files strictly
+/// contained within `allowed_base_dir`.
+pub fn svg_to_slide_with_base(
+    svg: &str,
+    slide_index: usize,
+    allowed_base_dir: Option<&Path>,
+) -> Result<ConvertedSlide> {
     let doc = Document::parse(svg).context("failed to parse SVG XML")?;
     let root = doc.root_element();
     if root.tag_name().name() != "svg" {
@@ -441,6 +453,7 @@ pub fn svg_to_slide(svg: &str, slide_index: usize) -> Result<ConvertedSlide> {
         slide_index,
         gradients,
         images: Vec::new(),
+        allowed_base_dir,
     };
 
     let root_style = StyleState::default().apply_node(root);
@@ -466,7 +479,7 @@ pub fn svg_to_slide(svg: &str, slide_index: usize) -> Result<ConvertedSlide> {
     })
 }
 
-impl SlideBuilder {
+impl SlideBuilder<'_> {
     fn alloc_id(&mut self) -> u32 {
         let id = self.next_shape_id;
         self.next_shape_id += 1;
@@ -941,7 +954,7 @@ impl SlideBuilder {
             return Ok(());
         }
 
-        let (bytes, extension, content_type) = decode_image_source(href)?;
+        let (bytes, extension, content_type) = decode_image_source(href, self.allowed_base_dir)?;
         let img_idx = self.images.len() + 1;
         let rel_id = format!("rId{}", 10 + img_idx);
         let media_name = format!("slide{}_img{img_idx}.{extension}", self.slide_index);
@@ -1928,7 +1941,10 @@ fn parse_percent_or_unit(raw: &str) -> Option<f64> {
     }
 }
 
-fn decode_image_source(href: &str) -> Result<(Vec<u8>, &'static str, &'static str)> {
+fn decode_image_source(
+    href: &str,
+    allowed_base_dir: Option<&Path>,
+) -> Result<(Vec<u8>, &'static str, &'static str)> {
     if let Some(rest) = href.strip_prefix("data:") {
         let Some((meta, payload)) = rest.split_once(',') else {
             bail!("invalid data URI in <image>");
@@ -1954,11 +1970,33 @@ fn decode_image_source(href: &str) -> Result<(Vec<u8>, &'static str, &'static st
         return Ok((bytes, ext, mime));
     }
 
+    let Some(base_dir) = allowed_base_dir else {
+        bail!("local image file references are disabled without a project_dir boundary: {href}");
+    };
+    let canonical_base = base_dir
+        .canonicalize()
+        .with_context(|| format!("failed to resolve project_dir: {}", base_dir.display()))?;
+
     let path_str = href.strip_prefix("file://").unwrap_or(href);
-    let path = Path::new(path_str);
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("failed to read image file: {}", path.display()))?;
-    let ext_lower = path
+    let candidate = Path::new(path_str);
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        canonical_base.join(candidate)
+    };
+    let canonical_target = resolved
+        .canonicalize()
+        .with_context(|| format!("failed to resolve image file: {}", resolved.display()))?;
+    if !canonical_target.starts_with(&canonical_base) {
+        bail!(
+            "image path escapes allowed project_dir boundary: {}",
+            canonical_target.display()
+        );
+    }
+
+    let bytes = std::fs::read(&canonical_target)
+        .with_context(|| format!("failed to read image file: {}", canonical_target.display()))?;
+    let ext_lower = canonical_target
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase());

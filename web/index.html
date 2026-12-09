@@ -944,6 +944,62 @@
         .replace(/"/g, "&quot;");
     }
 
+    function sanitizeSvgForDom(rawSvg) {
+      if (!rawSvg || typeof rawSvg !== "string") return "";
+      try {
+        const doc = new DOMParser().parseFromString(rawSvg, "image/svg+xml");
+        if (doc.querySelector("parsererror")) {
+          return `<div style="display:grid;place-items:center;height:100%;" class="mono muted">SVG PARSE BLOCKED</div>`;
+        }
+        const root = doc.documentElement;
+        if (!root || root.tagName.toLowerCase() !== "svg") {
+          return `<div style="display:grid;place-items:center;height:100%;" class="mono muted">NON-SVG BLOCKED</div>`;
+        }
+        const forbiddenTags = new Set([
+          "script", "foreignobject", "iframe", "object", "embed",
+          "link", "meta", "base", "style", "animate", "set"
+        ]);
+        const walk = (el) => {
+          Array.from(el.children).forEach((child) => {
+            if (forbiddenTags.has(child.localName.toLowerCase())) {
+              child.remove();
+            } else {
+              walk(child);
+            }
+          });
+          Array.from(el.attributes).forEach((attr) => {
+            const name = attr.name.toLowerCase();
+            const val = attr.value.trim();
+            if (name.startsWith("on")) {
+              el.removeAttribute(attr.name);
+              return;
+            }
+            if (name === "href" || name === "xlink:href") {
+              const lower = val.toLowerCase();
+              const allowed =
+                lower.startsWith("#") ||
+                lower.startsWith("data:image/png;") ||
+                lower.startsWith("data:image/jpeg;") ||
+                lower.startsWith("data:image/webp;") ||
+                lower.startsWith("data:image/gif;");
+              if (!allowed) el.removeAttribute(attr.name);
+            }
+          });
+        };
+        walk(root);
+        return new XMLSerializer().serializeToString(root);
+      } catch {
+        return `<div style="display:grid;place-items:center;height:100%;" class="mono muted">SVG SANITIZE BLOCKED</div>`;
+      }
+    }
+
+    function renderSafeSlidePreview(svgContent, status) {
+      if (status === "invalid") {
+        return `<div style="display:grid;place-items:center;height:100%;padding:12px;text-align:center;color:var(--err);" class="mono">FAIL-CLOSED // INVALID SVG BLOCKED</div>`;
+      }
+      return sanitizeSvgForDom(svgContent);
+    }
+
     function fmtTime(iso) {
       if (!iso) return "-";
       return iso.replace("T", " ").slice(0, 16);
@@ -1073,7 +1129,9 @@
       }
 
       const feat = filtered.find((p) => p.id === state.featuredProjectId) || filtered[0];
-      const coverHtml = feat.cover_svg || `<div class="mono muted">NO SLIDES YET</div>`;
+      const coverHtml = feat.cover_svg
+        ? sanitizeSvgForDom(feat.cover_svg)
+        : `<div class="mono muted">NO SLIDES YET</div>`;
 
       featuredPane.innerHTML = `
         <div class="section-tag">
@@ -1101,7 +1159,9 @@
       $("openFeaturedCta").onclick = () => openProject(feat.id);
 
       filtered.forEach((proj, idx) => {
-        const thumbHtml = proj.cover_svg || `<span class="mono muted">—</span>`;
+        const thumbHtml = proj.cover_svg
+          ? sanitizeSvgForDom(proj.cover_svg)
+          : `<span class="mono muted">—</span>`;
         const row = document.createElement("button");
         row.type = "button";
         row.className = "deck-row";
@@ -1156,7 +1216,7 @@
         btn.setAttribute("role", "listitem");
         btn.setAttribute("aria-current", isCurrent ? "true" : "false");
         btn.innerHTML = `
-          <div class="slide-thumb" aria-hidden="true">${rev.svg_content}</div>
+          <div class="slide-thumb" aria-hidden="true">${renderSafeSlidePreview(rev.svg_content, status)}</div>
           <div class="slide-item-foot">
             <span class="slide-item-title">${pad2(s.page_index)} · ${esc(s.title || "(untitled)")}</span>
             <span class="slide-item-code">r${rev.revision_no} <span class="status-tag ${esc(status)}">${status === "valid" ? "OK" : status === "invalid" ? "ERR" : "?"}</span></span>
@@ -1196,7 +1256,10 @@
         const src = `/api/projects/${pid}/slides/${item.slide.page_index}/preview.png?scale=1.0&n=${state.pngNonce}`;
         $("canvasMount").innerHTML = `<img src="${src}" alt="Slide ${item.slide.page_index} resvg PNG preview" />`;
       } else {
-        $("canvasMount").innerHTML = item.active_revision.svg_content;
+        $("canvasMount").innerHTML = renderSafeSlidePreview(
+          item.active_revision.svg_content,
+          item.active_revision.validation_status
+        );
       }
 
       const frame = $("canvasFrame");

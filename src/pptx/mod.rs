@@ -3,15 +3,20 @@ pub mod drawingml;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Cursor, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use serde_json::json;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-pub use drawingml::{ConvertedSlide, EmbeddedImage, svg_to_slide, svg_to_slide_xml};
+use crate::store::{ExportRecord, RecordExportInput, SlideWithRevision, Store, ValidationStatus};
+
+pub use drawingml::{
+    ConvertedSlide, EmbeddedImage, svg_to_slide, svg_to_slide_with_base, svg_to_slide_xml,
+};
 
 /// Standard 16:9 slide width in EMU (1280px * 9525 EMU/px).
 pub const SLIDE_WIDTH_16_9_EMU: u64 = 12_192_000;
@@ -90,13 +95,22 @@ pub fn write_minimal_pptx_file(output_path: &Path) -> Result<()> {
 /// Converts one or more SVG slides into a 16:9 PPTX archive with native DrawingML shapes,
 /// embedded images, gradients, and speaker notes.
 pub fn build_pptx_from_svgs(slides: &[SlideInput]) -> Result<Vec<u8>> {
+    build_pptx_from_svgs_with_base(slides, None)
+}
+
+/// Converts SVG slides into a 16:9 PPTX archive, optionally allowing local `<image>` files
+/// strictly within `allowed_base_dir`.
+pub fn build_pptx_from_svgs_with_base(
+    slides: &[SlideInput],
+    allowed_base_dir: Option<&Path>,
+) -> Result<Vec<u8>> {
     if slides.is_empty() {
         bail!("at least one slide is required to build a PPTX");
     }
 
     let mut prepared = Vec::with_capacity(slides.len());
     for (idx, slide) in slides.iter().enumerate() {
-        let converted = svg_to_slide(&slide.svg, idx + 1)
+        let converted = svg_to_slide_with_base(&slide.svg, idx + 1, allowed_base_dir)
             .with_context(|| format!("failed to convert slide {} SVG to DrawingML", idx + 1))?;
         let notes = slide
             .speaker_notes
@@ -120,6 +134,168 @@ pub fn build_pptx_from_svgs(slides: &[SlideInput]) -> Result<Vec<u8>> {
 pub fn write_pptx_from_svgs(slides: &[SlideInput], output_path: &Path) -> Result<()> {
     let bytes = build_pptx_from_svgs(slides)?;
     write_bytes_to_file(output_path, &bytes)
+}
+
+/// Validates that an export destination path is a `.pptx` file without parent traversal (`..`)
+/// and stays within allowed directory boundaries when `project_dir` is configured.
+pub fn validate_export_output_path(raw: &str, project_dir: Option<&str>) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("output_path must not be empty");
+    }
+
+    let path = PathBuf::from(trimmed);
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        bail!("output_path must not contain parent directory traversal ('..'): {trimmed}");
+    }
+
+    let is_pptx = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pptx"));
+    if !is_pptx {
+        bail!("output_path must have a .pptx extension: {trimmed}");
+    }
+
+    if let Some(base_str) = project_dir.filter(|s| !s.trim().is_empty()) {
+        let base_path = Path::new(base_str);
+        let temp_dir = std::env::temp_dir();
+        let allowed_roots: Vec<PathBuf> = [base_path.to_path_buf(), temp_dir]
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .collect();
+
+        let candidate = if path.is_absolute() {
+            path.clone()
+        } else {
+            base_path.join(&path)
+        };
+        let normalized_parent = candidate
+            .parent()
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+            .unwrap_or_else(|| candidate.clone());
+
+        if !allowed_roots
+            .iter()
+            .any(|root| normalized_parent.starts_with(root))
+        {
+            bail!(
+                "output_path must be inside project_dir ({base_str}) or temp directory: {trimmed}"
+            );
+        }
+        return Ok(candidate);
+    }
+
+    Ok(path)
+}
+
+/// Enforces the fail-closed policy: refuses export if any slide is invalid.
+pub fn ensure_slides_valid(slides: &[SlideWithRevision]) -> Result<()> {
+    if slides.is_empty() {
+        bail!("no slides found for project");
+    }
+    let invalid_pages: Vec<String> = slides
+        .iter()
+        .filter(|s| s.revision.validation_status == ValidationStatus::Invalid)
+        .map(|s| s.slide.page_index.to_string())
+        .collect();
+    if !invalid_pages.is_empty() {
+        bail!(
+            "cannot export PPTX: invalid SVG on page(s): {}",
+            invalid_pages.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Shared export helper: validates all slides (fail-closed), builds PPTX bytes, and records history.
+pub fn export_project_to_bytes(
+    store: &Store,
+    project_id: &str,
+    export_dir_label: &str,
+    output_path_label: &str,
+) -> Result<(Vec<u8>, ExportRecord)> {
+    let project = store
+        .get_project(project_id)?
+        .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
+    let slides = store.list_slides(project_id)?;
+    ensure_slides_valid(&slides)?;
+
+    let inputs: Vec<SlideInput> = slides
+        .iter()
+        .map(|item| SlideInput {
+            svg: item.revision.svg_content.clone(),
+            speaker_notes: item.revision.speaker_notes.clone(),
+        })
+        .collect();
+
+    let base_dir = project.project_dir.as_deref().map(Path::new);
+    let bytes = build_pptx_from_svgs_with_base(&inputs, base_dir)?;
+    let snapshot_json = build_revision_snapshot_json(&slides);
+
+    let record = store.record_export(RecordExportInput {
+        project_id: project_id.to_string(),
+        export_dir: export_dir_label.to_string(),
+        output_path: output_path_label.to_string(),
+        slide_count: slides.len() as i64,
+        revision_snapshot_json: snapshot_json,
+    })?;
+
+    Ok((bytes, record))
+}
+
+/// Shared export helper: validates output path & slides, writes PPTX to disk, and records history.
+pub fn export_project_to_file(
+    store: &Store,
+    project_id: &str,
+    raw_output_path: &str,
+) -> Result<ExportRecord> {
+    let project = store
+        .get_project(project_id)?
+        .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
+    let safe_path = validate_export_output_path(raw_output_path, project.project_dir.as_deref())?;
+    let slides = store.list_slides(project_id)?;
+    ensure_slides_valid(&slides)?;
+
+    let inputs: Vec<SlideInput> = slides
+        .iter()
+        .map(|item| SlideInput {
+            svg: item.revision.svg_content.clone(),
+            speaker_notes: item.revision.speaker_notes.clone(),
+        })
+        .collect();
+    let base_dir = project.project_dir.as_deref().map(Path::new);
+    let bytes = build_pptx_from_svgs_with_base(&inputs, base_dir)?;
+    write_bytes_to_file(&safe_path, &bytes)?;
+
+    let export_dir = safe_path
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let record = store.record_export(RecordExportInput {
+        project_id: project_id.to_string(),
+        export_dir,
+        output_path: safe_path.display().to_string(),
+        slide_count: slides.len() as i64,
+        revision_snapshot_json: build_revision_snapshot_json(&slides),
+    })?;
+
+    Ok(record)
+}
+
+fn build_revision_snapshot_json(slides: &[SlideWithRevision]) -> String {
+    let snapshot: Vec<serde_json::Value> = slides
+        .iter()
+        .map(|item| {
+            json!({
+                "page_index": item.slide.page_index,
+                "slide_id": item.slide.id,
+                "revision_id": item.revision.id,
+                "revision_no": item.revision.revision_no,
+            })
+        })
+        .collect();
+    serde_json::to_string(&snapshot).unwrap_or_else(|_| "[]".to_string())
 }
 
 fn write_bytes_to_file(output_path: &Path, bytes: &[u8]) -> Result<()> {

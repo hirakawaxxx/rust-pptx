@@ -29,10 +29,10 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::assets;
-use crate::pptx::{SlideInput, write_pptx_from_svgs};
+use crate::pptx::export_project_to_file;
 use crate::store::{
-    CreateProjectInput, ExportRecord, Project, RecordExportInput, Slide, SlideRevision,
-    SlideWithRevision, Store, UpsertSlideInput,
+    CreateProjectInput, ExportRecord, Project, Slide, SlideRevision, SlideWithRevision, Store,
+    UpsertSlideInput,
 };
 use crate::svg::{
     ValidationReport, load_system_fontdb, render_svg_to_png_with_fontdb, validate_svg,
@@ -413,60 +413,10 @@ impl RustPptxServer {
         &self,
         Parameters(params): Parameters<ExportPptxParams>,
     ) -> Result<Json<ExportPptxResponse>, McpError> {
-        let slides = {
-            let store = lock_store(&self.state)?;
-            store
-                .list_slides(&params.project_id)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
-        };
-
-        if slides.is_empty() {
-            return Err(McpError::invalid_params(
-                format!("no slides found for project_id={}", params.project_id),
-                None,
-            ));
-        }
-
-        let inputs: Vec<SlideInput> = slides
-            .iter()
-            .map(|item| SlideInput {
-                svg: item.revision.svg_content.clone(),
-                speaker_notes: item.revision.speaker_notes.clone(),
-            })
-            .collect();
-
-        let output_path = Path::new(&params.output_path);
-        write_pptx_from_svgs(&inputs, output_path)
-            .map_err(|e| McpError::internal_error(format!("PPTX export failed: {e}"), None))?;
-
-        let export_dir = output_path
-            .parent()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        let snapshot: Vec<serde_json::Value> = slides
-            .iter()
-            .map(|item| {
-                json!({
-                    "page_index": item.slide.page_index,
-                    "slide_id": item.slide.id,
-                    "revision_id": item.revision.id,
-                    "revision_no": item.revision.revision_no,
-                })
-            })
-            .collect();
-        let revision_snapshot_json = serde_json::to_string(&snapshot)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-
         let store = lock_store(&self.state)?;
-        let record: ExportRecord = store
-            .record_export(RecordExportInput {
-                project_id: params.project_id,
-                export_dir,
-                output_path: params.output_path,
-                slide_count: slides.len() as i64,
-                revision_snapshot_json,
-            })
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let record: ExportRecord =
+            export_project_to_file(&store, &params.project_id, &params.output_path)
+                .map_err(|e| McpError::invalid_params(format!("PPTX export failed: {e}"), None))?;
 
         Ok(Json(ExportPptxResponse {
             export_id: record.id,

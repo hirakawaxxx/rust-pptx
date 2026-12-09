@@ -4,8 +4,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
-use crate::pptx::{SlideInput, write_minimal_pptx_file, write_pptx_from_svgs};
-use crate::store::{RecordExportInput, Store};
+use crate::pptx::{
+    SlideInput, export_project_to_file, write_minimal_pptx_file, write_pptx_from_svgs,
+};
+use crate::store::Store;
 use crate::svg::{RenderOptions, render_svg_to_png, validate_svg};
 
 #[derive(Debug, Parser)]
@@ -116,48 +118,10 @@ fn run_build(
 ) -> Result<()> {
     if let Some(project_id) = project_id {
         let store = Store::open_or_default(db_override)?;
-        let slides = store.list_slides(project_id)?;
-        if slides.is_empty() {
-            bail!("no slides found for project_id={project_id}");
-        }
-
-        let inputs: Vec<SlideInput> = slides
-            .iter()
-            .map(|item| SlideInput {
-                svg: item.revision.svg_content.clone(),
-                speaker_notes: item.revision.speaker_notes.clone(),
-            })
-            .collect();
-        write_pptx_from_svgs(&inputs, output)?;
-
-        let export_dir = output
-            .parent()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        let snapshot: Vec<serde_json::Value> = slides
-            .iter()
-            .map(|item| {
-                json!({
-                    "page_index": item.slide.page_index,
-                    "slide_id": item.slide.id,
-                    "revision_id": item.revision.id,
-                    "revision_no": item.revision.revision_no,
-                })
-            })
-            .collect();
-        store.record_export(RecordExportInput {
-            project_id: project_id.to_string(),
-            export_dir,
-            output_path: output.display().to_string(),
-            slide_count: slides.len() as i64,
-            revision_snapshot_json: serde_json::to_string(&snapshot)?,
-        })?;
-
+        let record = export_project_to_file(&store, project_id, &output.display().to_string())?;
         println!(
             "Exported {} slide(s) from project {} to {}",
-            slides.len(),
-            project_id,
-            output.display()
+            record.slide_count, project_id, record.output_path
         );
         return Ok(());
     }

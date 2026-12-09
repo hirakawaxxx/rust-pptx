@@ -1,10 +1,10 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
+    extract::{Path as AxumPath, Query, Request, State},
     http::{StatusCode, header},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
@@ -12,10 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::mcp::AppState;
-use crate::pptx::{SlideInput, build_pptx_from_svgs, write_pptx_from_svgs};
+use crate::pptx::{export_project_to_bytes, export_project_to_file};
 use crate::store::{
-    ExportRecord, Project, RecordExportInput, Slide, SlideRevision, UpsertSlideInput,
-    ValidationStatus,
+    ExportRecord, Project, Slide, SlideRevision, UpsertSlideInput, ValidationStatus,
 };
 use crate::svg::{ValidationError, render_svg_to_png_with_fontdb, validate_svg};
 
@@ -100,7 +99,59 @@ pub fn web_router(state: Arc<AppState>) -> Router {
             post(export_pptx_to_path),
         )
         .route("/api/projects/{project_id}/export.pptx", get(download_pptx))
+        .layer(middleware::from_fn(guard_local_request))
         .with_state(state)
+}
+
+async fn guard_local_request(req: Request, next: Next) -> Response {
+    if let Some(host_val) = req.headers().get(header::HOST) {
+        let Ok(host) = host_val.to_str() else {
+            return api_error(StatusCode::FORBIDDEN, "invalid Host header");
+        };
+        if !is_allowed_local_host(host) {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                format!("forbidden Host header: {host}"),
+            );
+        }
+    }
+
+    if let Some(origin_val) = req.headers().get(header::ORIGIN) {
+        let Ok(origin) = origin_val.to_str() else {
+            return api_error(StatusCode::FORBIDDEN, "invalid Origin header");
+        };
+        if !is_allowed_local_origin(origin) {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                format!("forbidden Origin header: {origin}"),
+            );
+        }
+    }
+
+    next.run(req).await
+}
+
+fn is_allowed_local_host(raw: &str) -> bool {
+    let host = raw.trim().to_ascii_lowercase();
+    let (hostname, port) = if let Some(rest) = host.strip_prefix("[::1]") {
+        ("[::1]", rest.strip_prefix(':'))
+    } else if let Some((h, p)) = host.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (host.as_str(), None)
+    };
+
+    let host_ok = matches!(hostname, "127.0.0.1" | "localhost" | "[::1]");
+    let port_ok = port.is_none_or(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    host_ok && port_ok
+}
+
+fn is_allowed_local_origin(raw: &str) -> bool {
+    let origin = raw.trim().to_ascii_lowercase();
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    !rest.contains('/') && is_allowed_local_host(rest)
 }
 
 fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
@@ -301,57 +352,16 @@ async fn export_pptx_to_path(
     AxumPath(project_id): AxumPath<String>,
     Json(payload): Json<ExportPathPayload>,
 ) -> Response {
-    let slides = {
-        let Ok(store) = state.store.lock() else {
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-        };
-        match store.list_slides(&project_id) {
-            Ok(s) => s,
-            Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        }
-    };
-
-    if slides.is_empty() {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            format!("no slides found for project_id={project_id}"),
-        );
-    }
-
-    let inputs: Vec<SlideInput> = slides
-        .iter()
-        .map(|s| SlideInput {
-            svg: s.revision.svg_content.clone(),
-            speaker_notes: s.revision.speaker_notes.clone(),
-        })
-        .collect();
-
-    let out_path = Path::new(&payload.output_path);
-    if let Err(err) = write_pptx_from_svgs(&inputs, out_path) {
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("PPTX export failed: {err}"),
-        );
-    }
-
-    let snapshot = build_revision_snapshot_json(&slides);
-    let export_dir = out_path
-        .parent()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-
     let Ok(store) = state.store.lock() else {
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
     };
-    match store.record_export(RecordExportInput {
-        project_id,
-        export_dir,
-        output_path: payload.output_path,
-        slide_count: slides.len() as i64,
-        revision_snapshot_json: snapshot,
-    }) {
+
+    match export_project_to_file(&store, &project_id, &payload.output_path) {
         Ok(record) => Json(record).into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(err) => api_error(
+            StatusCode::BAD_REQUEST,
+            format!("PPTX export failed: {err}"),
+        ),
     }
 }
 
@@ -359,52 +369,21 @@ async fn download_pptx(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
 ) -> Response {
-    let slides = {
+    let filename = format!("{}.pptx", sanitize_filename(&project_id));
+    let bytes = {
         let Ok(store) = state.store.lock() else {
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
         };
-        match store.list_slides(&project_id) {
-            Ok(s) => s,
-            Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        match export_project_to_bytes(&store, &project_id, "browser-download", &filename) {
+            Ok((b, _record)) => b,
+            Err(err) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    format!("PPTX export failed: {err}"),
+                );
+            }
         }
     };
-
-    if slides.is_empty() {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            format!("no slides found for project_id={project_id}"),
-        );
-    }
-
-    let inputs: Vec<SlideInput> = slides
-        .iter()
-        .map(|s| SlideInput {
-            svg: s.revision.svg_content.clone(),
-            speaker_notes: s.revision.speaker_notes.clone(),
-        })
-        .collect();
-
-    let bytes = match build_pptx_from_svgs(&inputs) {
-        Ok(b) => b,
-        Err(err) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("PPTX export failed: {err}"),
-            );
-        }
-    };
-
-    let filename = format!("{}.pptx", sanitize_filename(&project_id));
-    let snapshot = build_revision_snapshot_json(&slides);
-    if let Ok(store) = state.store.lock() {
-        let _ = store.record_export(RecordExportInput {
-            project_id,
-            export_dir: "browser-download".to_string(),
-            output_path: filename.clone(),
-            slide_count: slides.len() as i64,
-            revision_snapshot_json: snapshot,
-        });
-    }
 
     let disposition = format!("attachment; filename=\"{filename}\"");
     (
@@ -421,21 +400,6 @@ async fn download_pptx(
         bytes,
     )
         .into_response()
-}
-
-fn build_revision_snapshot_json(slides: &[crate::store::SlideWithRevision]) -> String {
-    let snapshot: Vec<serde_json::Value> = slides
-        .iter()
-        .map(|item| {
-            json!({
-                "page_index": item.slide.page_index,
-                "slide_id": item.slide.id,
-                "revision_id": item.revision.id,
-                "revision_no": item.revision.revision_no,
-            })
-        })
-        .collect();
-    serde_json::to_string(&snapshot).unwrap_or_else(|_| "[]".to_string())
 }
 
 fn sanitize_filename(raw: &str) -> String {
@@ -639,5 +603,133 @@ mod tests {
             2
         );
         assert_eq!(detail["exports"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn security_guards_block_bad_origin_host_invalid_export_and_path_traversal() {
+        let (app, project_id) = seeded_app();
+
+        // 1. Disallowed Origin -> 403
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/projects")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("origin check");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // 2. Disallowed Host -> 403
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/projects")
+                    .header(header::HOST, "evil.example:3030")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("host check");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // 3. Local Origin + Host -> 200
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/projects")
+                    .header(header::HOST, "127.0.0.1:3030")
+                    .header(header::ORIGIN, "http://127.0.0.1:3030")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("local check");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 4. Non-.pptx or path traversal in export output_path -> 400
+        for bad_path in ["/tmp/evil.sh", "../escape.pptx"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/projects/{project_id}/export"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(json!({ "output_path": bad_path }).to_string()))
+                        .expect("req"),
+                )
+                .await
+                .expect("bad path");
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "path: {bad_path}");
+        }
+
+        // 5. Invalid slide blocks export (fail-closed)
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/projects/{project_id}/slides/1"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "svg_content": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\"><script>alert(1)</script></svg>"
+                        })
+                        .to_string(),
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("upsert invalid");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/projects/{project_id}/export.pptx"))
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("download blocked");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        // 6. External local file <image href="/etc/hosts"> without project_dir blocks export
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/projects/{project_id}/slides/1"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "svg_content": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\"><image x=\"0\" y=\"0\" width=\"100\" height=\"100\" href=\"/etc/hosts\"/></svg>"
+                        })
+                        .to_string(),
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("upsert image");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/projects/{project_id}/export.pptx"))
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("download image blocked");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }
