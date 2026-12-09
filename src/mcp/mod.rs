@@ -667,8 +667,9 @@ pub async fn serve_http(port: u16, db_path: Option<&Path>) -> Result<()> {
     let app = build_router(state, config);
 
     tracing::info!(
-        endpoint = %format!("http://{local_addr}/mcp"),
-        "starting rust-pptx Streamable HTTP MCP server"
+        mcp = %format!("http://{local_addr}/mcp"),
+        ui = %format!("http://{local_addr}/"),
+        "starting rust-pptx Streamable HTTP MCP server and local Web UI"
     );
 
     axum::serve(listener, app)

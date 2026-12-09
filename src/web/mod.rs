@@ -108,8 +108,7 @@ fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
 }
 
 async fn serve_index() -> Html<&'static str> {
-    // Full real-API UI is wired in TSK-503.
-    Html(include_str!("../../web/mock.html"))
+    Html(include_str!("../../web/index.html"))
 }
 
 async fn list_projects(State(state): State<Arc<AppState>>) -> Response {
@@ -500,6 +499,30 @@ mod tests {
     #[tokio::test]
     async fn rest_api_supports_projects_upsert_rollback_preview_and_download() {
         let (app, project_id) = seeded_app();
+
+        // 0. GET / -> serves embedded cyberpunk lab Web UI HTML
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("index");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .expect("html body")
+                .to_bytes()
+                .to_vec(),
+        )
+        .expect("utf-8 html");
+        assert!(html.contains("RUST-PPTX // LAB-01"));
+        assert!(html.contains("/api/projects"));
 
         // 1. GET /api/projects
         let resp = app
