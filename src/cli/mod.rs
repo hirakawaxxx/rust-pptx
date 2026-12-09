@@ -38,10 +38,7 @@ pub enum Command {
 
 pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Serve { port } => {
-            tracing::info!(port, "serve subcommand is not implemented yet (TSK-002)");
-            bail!("`serve` is not implemented yet")
-        }
+        Command::Serve { port } => crate::mcp::serve_http(port).await,
         Command::Build => bail!("`build` is not implemented yet"),
         Command::Check => bail!("`check` is not implemented yet"),
         Command::Preview => bail!("`preview` is not implemented yet"),
