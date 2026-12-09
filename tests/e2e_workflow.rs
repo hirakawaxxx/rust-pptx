@@ -384,3 +384,190 @@ async fn mcp_to_pptx_and_cli_shared_db_e2e_workflow() {
 
     let _ = std::fs::remove_dir_all(&work_dir);
 }
+
+#[tokio::test]
+async fn mcp_and_web_ui_rest_api_share_live_state() {
+    let work_dir = unique_temp_dir("mcp-web-live");
+    let db_path = work_dir.join("store.db");
+    let store = Store::open(&db_path).expect("open store");
+    let state = Arc::new(AppState::new(store, Arc::new(fontdb::Database::new())));
+    let app = build_router(state, default_streamable_http_config());
+
+    // 1. Verify GET / serves the embedded cyberpunk lab Web UI
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("get /");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .expect("html")
+            .to_bytes()
+            .to_vec(),
+    )
+    .expect("utf-8");
+    assert!(html.contains("RUST-PPTX // LAB-01"));
+
+    // 2. Create project & slide via MCP (/mcp)
+    let (status, created) = post_mcp(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "create_project",
+                "arguments": { "name": "Lab Shared Deck", "design_spec": "# Shared Spec" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let project_id = created["result"]["structuredContent"]["project_id"]
+        .as_str()
+        .expect("project_id")
+        .to_string();
+
+    let valid_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#0B0A09"/><rect x="80" y="80" width="56" height="6" fill="#FF5E1A"/></svg>"##;
+    let (status, _) = post_mcp(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "upsert_slide",
+                "arguments": {
+                    "project_id": project_id,
+                    "page_index": 1,
+                    "title": "Lab Cover",
+                    "svg_content": valid_svg,
+                    "speaker_notes": "Created via MCP"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. Immediately visible in Web UI Home API (GET /api/projects)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/projects")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("get /api/projects");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let list_json: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.expect("body").to_bytes())
+            .expect("json");
+    assert_eq!(list_json["projects"][0]["name"], "Lab Shared Deck");
+    assert_eq!(list_json["projects"][0]["slide_count"], 1);
+    assert_eq!(list_json["projects"][0]["invalid_count"], 0);
+
+    // 4. Mutate via Web UI REST API (introduce invalid SVG -> rollback -> preview -> download PPTX)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/projects/{project_id}/slides/1"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "svg_content": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\"><foreignObject/></svg>",
+                        "change_summary": "web invalid edit"
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("post slide");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/projects/{project_id}/slides/1/rollback"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "revision_no": 1 }).to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("rollback");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/projects/{project_id}/slides/1/preview.png?scale=0.25"
+                ))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("preview png");
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.into_body()
+            .collect()
+            .await
+            .expect("png")
+            .to_bytes()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/projects/{project_id}/export.pptx"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("export pptx");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let pptx_bytes = resp.into_body().collect().await.expect("pptx").to_bytes();
+    assert!(pptx_bytes.starts_with(b"PK\x03\x04"));
+
+    // 5. Confirm MCP resource reflects the rolled-back valid state
+    let (status, mcp_status) = post_mcp(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "resources/read",
+            "params": { "uri": format!("rust-pptx://projects/{project_id}/status") }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let status_json: Value = serde_json::from_str(
+        mcp_status["result"]["contents"][0]["text"]
+            .as_str()
+            .expect("status text"),
+    )
+    .expect("json");
+    assert_eq!(status_json["slides"][0]["revision_no"], 1);
+    assert_eq!(status_json["slides"][0]["validation_status"], "valid");
+
+    let _ = std::fs::remove_dir_all(&work_dir);
+}
