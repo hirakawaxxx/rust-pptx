@@ -823,7 +823,10 @@ fn verify_embedded_xlsx(path: &str, bytes: &[u8]) -> Result<()> {
         let mut file = archive
             .by_index(i)
             .with_context(|| format!("{path}: failed to read entry {i}"))?;
-        let name = file.name().to_string();
+        let name = file
+            .name()
+            .with_context(|| format!("{path}: invalid entry {i} name"))?
+            .into_owned();
         if name == "xl/worksheets/sheet1.xml" {
             seen_sheet = true;
         }
@@ -1425,7 +1428,7 @@ mod tests {
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).expect("entry by index");
-            let name = file.name().to_string();
+            let name = file.name().expect("entry name").into_owned();
             if !(name.ends_with(".xml") || name.ends_with(".rels")) {
                 continue;
             }

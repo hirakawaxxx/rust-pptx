@@ -243,7 +243,10 @@ fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         if file.is_dir() {
             continue;
         }
-        let name = file.name().to_string();
+        let name = file
+            .name()
+            .with_context(|| format!("failed to decode zip entry #{i} name"))?
+            .into_owned();
         let mut buf = Vec::with_capacity(file.size() as usize);
         file.read_to_end(&mut buf)
             .with_context(|| format!("failed to read zip entry {name}"))?;
