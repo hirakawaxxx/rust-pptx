@@ -296,6 +296,7 @@
         <a href="#quality-lint">06 // QUALITY LINT</a>
         <a href="#templates">07 // TEMPLATES</a>
         <a href="#security">08 // SECURITY</a>
+        <a href="#charts-roundtrip">09 // CHARTS &amp; ROUNDTRIP</a>
       </nav>
       <div class="meta-pills">
         <span>Rust Edition 2024</span>
@@ -360,8 +361,9 @@ rust-pptx update --from-source
             <tr><td><code>rust-pptx stdio [--port 3000] [--no-web]</code></td><td>stdio MCP サーバーを起動（未起動なら裏で Web UI サーバーを 1 個だけ自動起動）</td></tr>
             <tr><td><code>rust-pptx stop</code></td><td>バックグラウンドの Web UI サーバーを PID ファイル経由で停止</td></tr>
             <tr><td><code>rust-pptx update [--from-source]</code></td><td>GitHub Releases 最新バイナリへ自己更新（<code>--from-source</code> で <code>main</code> から再ビルド）</td></tr>
-            <tr><td><code>rust-pptx build -o out.pptx &lt;svg...&gt;</code></td><td>SVG ファイル群を検証し、ネイティブ DrawingML PPTX を生成</td></tr>
-            <tr><td><code>rust-pptx build --project &lt;id&gt; -o out.pptx</code></td><td>SQLite に保存されたプロジェクトから PPTX を出力（履歴記録付き）</td></tr>
+            <tr><td><code>rust-pptx build -o out.pptx -i &lt;svg&gt; [--native-charts]</code></td><td>SVG ファイル群を検証し、ネイティブ DrawingML PPTX を生成（<code>--native-charts</code> で埋め込み Excel 付きネイティブグラフ出力）</td></tr>
+            <tr><td><code>rust-pptx build --project &lt;id&gt; -o out.pptx [--native-charts]</code></td><td>SQLite に保存されたプロジェクトから PPTX を出力（履歴記録付き）</td></tr>
+            <tr><td><code>rust-pptx build --base tpl.pptx [--replace 2=s2.svg] [-i add.svg] -o out.pptx</code></td><td>既存 PPTX テンプレートのマスター・テーマ・他スライドを保持したまま差し替え・末尾追加（ラウンドトリップ）</td></tr>
             <tr><td><code>rust-pptx check [--json] &lt;svg...&gt;</code></td><td>SVG 規約検証（fail-closed）と視覚品質 Lint 警告を出力</td></tr>
             <tr><td><code>rust-pptx preview -i slide.svg -o out.png [--scale 1.0]</code></td><td>内蔵 <code>resvg</code> で Chromium なしに PNG プレビューを描画</td></tr>
             <tr><td><code>rust-pptx project list|show|rollback</code></td><td>SQLite 内のプロジェクト一覧・詳細確認・リビジョン巻き戻し</td></tr>
@@ -381,7 +383,7 @@ rust-pptx update --from-source
             <tr><td><code>upsert_slide</code></td><td>スライド SVG・ノートを保存し、リビジョン追加 + 規約検証 + Lint 警告を返却</td></tr>
             <tr><td><code>get_slide</code></td><td>指定ページの現行 SVG・メタデータ・検証状態を取得</td></tr>
             <tr><td><code>preview_slide</code></td><td><code>resvg</code> で PNG レンダリングし、Base64 画像として返却</td></tr>
-            <tr><td><code>export_pptx</code></td><td>全スライドを検証（fail-closed）した上で PPTX を書き出し、履歴を記録</td></tr>
+            <tr><td><code>export_pptx</code></td><td>全スライドを検証（fail-closed）した上で PPTX を書き出し、履歴を記録（<code>native_charts</code>・<code>base_pptx_path</code> 対応）</td></tr>
           </tbody>
         </table>
 
@@ -454,6 +456,28 @@ rust-pptx update --from-source
           <li><strong>ローカルファイル読み取り制限:</strong> <code>usvg</code> の外部ファイル解決を無効化し、DrawingML の <code>&lt;image&gt;</code> も <code>project_dir</code> 境界内（正規化後）のみ許可します。</li>
           <li><strong>出力パス検証:</strong> エクスポート先は <code>.pptx</code> 拡張子必須・<code>..</code> 禁止・<code>project_dir</code> または一時ディレクトリ内に制限します。</li>
           <li><strong>DOM サニタイズ:</strong> ローカル Web UI は <code>DOMParser</code> で SVG をサニタイズし、<code>invalid</code> スライドの生 SVG は DOM に挿入しません。</li>
+        </ul>
+      </section>
+
+      <section id="charts-roundtrip">
+        <h2><span class="sec-no">09</span> ネイティブグラフ &amp; 既存 PPTX ラウンドトリップ</h2>
+        <h3>ネイティブグラフ（埋め込み Excel 付き）</h3>
+        <p>
+          <code>&lt;g data-pptx-replace-with="chart"&gt;</code> に <code>&lt;metadata type="application/json"&gt;</code> とフォールバック用 SVG を並べて記述すると、
+          PNG プレビュー（<code>resvg</code>）ではフォールバック SVG を描画し、<code>--native-charts</code>（MCP では <code>native_charts: true</code>）指定時のみ
+          PowerPoint で「データの編集」が可能なネイティブチャート（<code>column</code> / <code>bar</code> / <code>line</code> / <code>pie</code>）＋埋め込み <code>.xlsx</code> へ置換します。
+        </p>
+<pre><code>&lt;g data-pptx-replace-with="chart" data-x="80" data-y="180" data-width="540" data-height="360"&gt;
+  &lt;metadata type="application/json"&gt;
+    {"type":"column","title":"年間売上推移","categories":["2023","2024","2025"],"series":[{"name":"A社","values":[120,145,168],"color":"#2563EB"}]}
+  &lt;/metadata&gt;
+  &lt;rect x="80" y="180" width="540" height="360" fill="#F8FAFC" rx="8"/&gt;
+&lt;/g&gt;</code></pre>
+
+        <h3>既存 PPTX ラウンドトリップ &amp; OOXML ポストフライト検証</h3>
+        <ul>
+          <li><strong>テンプレート維持の差し替え・追加:</strong> <code>--base template.pptx</code> を指定すると、元のマスター・レイアウト・テーマ・他スライド・メディアをバイト列のまま保持しつつ、<code>--replace &lt;page&gt;=&lt;svg&gt;</code> で指定ページを差し替え、<code>-i</code> / <code>--project</code> で末尾へ追加できます（ID・<code>rId</code>・メディア・チャート番号は自動衝突回避）。</li>
+          <li><strong>OOXML ポストフライト自己検証:</strong> 書き出し直前に XML 整形式・全 <code>.rels</code> 参照先実在・<code>[Content_Types].xml</code> 双方向網羅・ノートマスター専用テーマ分離・埋め込み <code>.xlsx</code> の ZIP/XML 整合を検証し、PowerPoint の修復ダイアログ発生を防止します。</li>
         </ul>
       </section>
     </main>
