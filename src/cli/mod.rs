@@ -5,7 +5,8 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use crate::pptx::{
-    SlideInput, export_project_to_file, write_minimal_pptx_file, write_pptx_from_svgs,
+    SlideInput, export_project_to_file_with_options, write_minimal_pptx_file,
+    write_pptx_from_svgs_with_options,
 };
 use crate::store::Store;
 use crate::svg::{RenderOptions, render_svg_to_png, validate_svg};
@@ -61,6 +62,9 @@ pub enum Command {
         /// Project ID stored in the SQLite database
         #[arg(long, conflicts_with = "input")]
         project: Option<String>,
+        /// Replace `<g data-pptx-replace-with="chart">` markers with editable native PowerPoint charts
+        #[arg(long)]
+        native_charts: bool,
     },
     /// Validate one or more SVG files against the ppt-master contract
     Check {
@@ -129,7 +133,14 @@ pub async fn run(cli: Cli) -> Result<()> {
             output,
             input,
             project,
-        } => run_build(db_override, &output, &input, project.as_deref()),
+            native_charts,
+        } => run_build(
+            db_override,
+            &output,
+            &input,
+            project.as_deref(),
+            native_charts,
+        ),
         Command::Check { files, json } => run_check(&files, json),
         Command::Preview {
             input,
@@ -244,10 +255,16 @@ fn run_build(
     output: &Path,
     input: &[PathBuf],
     project_id: Option<&str>,
+    native_charts: bool,
 ) -> Result<()> {
     if let Some(project_id) = project_id {
         let store = Store::open_or_default(db_override)?;
-        let record = export_project_to_file(&store, project_id, &output.display().to_string())?;
+        let record = export_project_to_file_with_options(
+            &store,
+            project_id,
+            &output.display().to_string(),
+            native_charts,
+        )?;
         println!(
             "Exported {} slide(s) from project {} to {}",
             record.slide_count, project_id, record.output_path
@@ -279,7 +296,7 @@ fn run_build(
         });
     }
 
-    write_pptx_from_svgs(&slides, output)?;
+    write_pptx_from_svgs_with_options(&slides, output, native_charts)?;
     println!(
         "Built PPTX with {} slide(s) at {}",
         slides.len(),

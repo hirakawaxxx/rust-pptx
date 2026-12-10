@@ -32,7 +32,6 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::assets;
-use crate::pptx::export_project_to_file;
 use crate::store::{
     CreateProjectInput, ExportRecord, Project, Slide, SlideRevision, SlideWithRevision, Store,
     UpsertSlideInput,
@@ -191,6 +190,9 @@ pub struct ExportPptxParams {
     pub project_id: String,
     /// Destination file path for the generated `.pptx` file.
     pub output_path: String,
+    /// When true, replaces `<g data-pptx-replace-with="chart">` markers with editable native PowerPoint charts.
+    #[serde(default)]
+    pub native_charts: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -435,8 +437,13 @@ impl RustPptxServer {
         let state = Arc::clone(&self.state);
         let record: ExportRecord = tokio::task::spawn_blocking(move || {
             let store = lock_store(&state)?;
-            export_project_to_file(&store, &params.project_id, &params.output_path)
-                .map_err(|e| McpError::invalid_params(format!("PPTX export failed: {e}"), None))
+            crate::pptx::export_project_to_file_with_options(
+                &store,
+                &params.project_id,
+                &params.output_path,
+                params.native_charts,
+            )
+            .map_err(|e| McpError::invalid_params(format!("PPTX export failed: {e}"), None))
         })
         .await
         .map_err(|e| McpError::internal_error(format!("export task failed: {e}"), None))??;

@@ -31,6 +31,7 @@ pub const ALLOWED_ELEMENTS: &[&str] = &[
     "radialGradient",
     "stop",
     "use",
+    "metadata",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -127,6 +128,10 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
         });
     }
 
+    if errors.is_empty() {
+        validate_chart_markers(svg, &mut errors);
+    }
+
     if errors.is_empty()
         && let Err(err) = super::parse_svg(svg)
     {
@@ -147,6 +152,34 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
         view_box,
         errors,
         warnings,
+    }
+}
+
+fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
+    let Ok(doc) = Document::parse(svg) else {
+        return;
+    };
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        if node.tag_name().name() == "metadata" {
+            let in_chart_group = node
+                .parent_element()
+                .is_some_and(super::chart::is_chart_marker_group);
+            if !in_chart_group {
+                errors.push(ValidationError {
+                    code: "disallowed_metadata_location".to_string(),
+                    message: "<metadata> is only allowed directly inside <g data-pptx-replace-with=\"chart\">".to_string(),
+                    element: Some("metadata".to_string()),
+                });
+            }
+        } else if super::chart::is_chart_marker_group(node)
+            && let Err(msg) = super::chart::parse_and_validate_chart_group(node)
+        {
+            errors.push(ValidationError {
+                code: "invalid_chart_metadata".to_string(),
+                message: msg,
+                element: Some("g".to_string()),
+            });
+        }
     }
 }
 

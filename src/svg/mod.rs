@@ -1,3 +1,4 @@
+pub mod chart;
 pub mod preview;
 pub mod validator;
 
@@ -6,6 +7,10 @@ use std::sync::Arc;
 use anyhow::Result;
 use resvg::usvg::{ImageHrefResolver, Options, Tree, fontdb};
 
+pub use chart::{
+    ChartBounds, ChartSeries, ChartSpec, ChartType, is_chart_marker_group, normalize_hex_color,
+    parse_and_validate_chart_group,
+};
 pub use preview::{
     RenderOptions, RenderedPng, load_system_fontdb, render_svg_to_png,
     render_svg_to_png_with_fontdb,

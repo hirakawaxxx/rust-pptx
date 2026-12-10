@@ -1,8 +1,9 @@
+pub mod chart;
 pub mod drawingml;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -13,10 +14,11 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::store::{ExportRecord, RecordExportInput, SlideWithRevision, Store, ValidationStatus};
+use chart::{EmbeddedChart, REL_CHART, chart_rels_xml};
 
 pub use drawingml::{
     ConvertedSlide, EmbeddedImage, ExternalHyperlink, svg_to_slide, svg_to_slide_with_base,
-    svg_to_slide_xml,
+    svg_to_slide_with_options, svg_to_slide_xml,
 };
 
 /// Standard 16:9 slide width in EMU (1280px * 9525 EMU/px).
@@ -75,6 +77,7 @@ struct PreparedSlide {
     xml: Vec<u8>,
     images: Vec<EmbeddedImage>,
     hyperlinks: Vec<ExternalHyperlink>,
+    charts: Vec<EmbeddedChart>,
     notes: Option<String>,
 }
 
@@ -85,6 +88,7 @@ pub fn build_minimal_pptx_bytes() -> Result<Vec<u8>> {
         xml: blank_slide_xml()?,
         images: Vec::new(),
         hyperlinks: Vec::new(),
+        charts: Vec::new(),
         notes: None,
     }];
     write_pptx_with_prepared_slides(&mut cursor, &slides)?;
@@ -109,14 +113,30 @@ pub fn build_pptx_from_svgs_with_base(
     slides: &[SlideInput],
     allowed_base_dir: Option<&Path>,
 ) -> Result<Vec<u8>> {
+    build_pptx_from_svgs_with_options(slides, allowed_base_dir, false)
+}
+
+/// Converts SVG slides into a 16:9 PPTX archive with optional native PowerPoint charts.
+pub fn build_pptx_from_svgs_with_options(
+    slides: &[SlideInput],
+    allowed_base_dir: Option<&Path>,
+    native_charts: bool,
+) -> Result<Vec<u8>> {
     if slides.is_empty() {
         bail!("at least one slide is required to build a PPTX");
     }
 
     let mut prepared = Vec::with_capacity(slides.len());
+    let mut next_chart_index = 1usize;
     for (idx, slide) in slides.iter().enumerate() {
-        let converted = svg_to_slide_with_base(&slide.svg, idx + 1, allowed_base_dir)
-            .with_context(|| format!("failed to convert slide {} SVG to DrawingML", idx + 1))?;
+        let converted = svg_to_slide_with_options(
+            &slide.svg,
+            idx + 1,
+            allowed_base_dir,
+            native_charts,
+            &mut next_chart_index,
+        )
+        .with_context(|| format!("failed to convert slide {} SVG to DrawingML", idx + 1))?;
         let notes = slide
             .speaker_notes
             .as_deref()
@@ -127,6 +147,7 @@ pub fn build_pptx_from_svgs_with_base(
             xml: converted.xml,
             images: converted.images,
             hyperlinks: converted.hyperlinks,
+            charts: converted.charts,
             notes,
         });
     }
@@ -138,7 +159,16 @@ pub fn build_pptx_from_svgs_with_base(
 
 /// Converts SVG slides to a 16:9 PPTX file and writes it to `output_path`.
 pub fn write_pptx_from_svgs(slides: &[SlideInput], output_path: &Path) -> Result<()> {
-    let bytes = build_pptx_from_svgs(slides)?;
+    write_pptx_from_svgs_with_options(slides, output_path, false)
+}
+
+/// Converts SVG slides to a 16:9 PPTX file with optional native charts and writes it to `output_path`.
+pub fn write_pptx_from_svgs_with_options(
+    slides: &[SlideInput],
+    output_path: &Path,
+    native_charts: bool,
+) -> Result<()> {
+    let bytes = build_pptx_from_svgs_with_options(slides, None, native_charts)?;
     write_bytes_to_file(output_path, &bytes)
 }
 
@@ -256,6 +286,16 @@ pub fn export_project_to_file(
     project_id: &str,
     raw_output_path: &str,
 ) -> Result<ExportRecord> {
+    export_project_to_file_with_options(store, project_id, raw_output_path, false)
+}
+
+/// Shared export helper with optional native PowerPoint charts.
+pub fn export_project_to_file_with_options(
+    store: &Store,
+    project_id: &str,
+    raw_output_path: &str,
+    native_charts: bool,
+) -> Result<ExportRecord> {
     let project = store
         .get_project(project_id)?
         .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
@@ -271,7 +311,7 @@ pub fn export_project_to_file(
         })
         .collect();
     let base_dir = project.project_dir.as_deref().map(Path::new);
-    let bytes = build_pptx_from_svgs_with_base(&inputs, base_dir)?;
+    let bytes = build_pptx_from_svgs_with_options(&inputs, base_dir, native_charts)?;
     write_bytes_to_file(&safe_path, &bytes)?;
 
     let export_dir = safe_path
@@ -332,10 +372,20 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
     let has_notes = !notes_indices.is_empty();
 
     let mut media_types: BTreeMap<&'static str, &'static str> = BTreeMap::new();
+    let mut chart_indices: Vec<usize> = Vec::new();
     for slide in slides {
         for img in &slide.images {
             media_types.insert(img.extension, img.content_type);
         }
+        for chart in &slide.charts {
+            chart_indices.push(chart.chart_index);
+        }
+    }
+    if !chart_indices.is_empty() {
+        media_types.insert(
+            "xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        );
     }
 
     let mut zip = ZipWriter::new(writer);
@@ -344,7 +394,7 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         (
             "[Content_Types].xml".to_string(),
-            content_types_xml(slide_count, &notes_indices, &media_types)?,
+            content_types_xml(slide_count, &notes_indices, &chart_indices, &media_types)?,
         ),
         ("_rels/.rels".to_string(), root_rels_xml()?),
         (
@@ -411,11 +461,35 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
         entries.push((format!("ppt/slides/slide{num}.xml"), slide.xml.clone()));
         entries.push((
             format!("ppt/slides/_rels/slide{num}.xml.rels"),
-            slide_rels_xml(num, slide.notes.is_some(), &slide.images, &slide.hyperlinks)?,
+            slide_rels_xml(
+                num,
+                slide.notes.is_some(),
+                &slide.images,
+                &slide.hyperlinks,
+                &slide.charts,
+            )?,
         ));
 
         for img in &slide.images {
             entries.push((format!("ppt/media/{}", img.media_name), img.bytes.clone()));
+        }
+
+        for chart in &slide.charts {
+            entries.push((
+                format!("ppt/charts/chart{}.xml", chart.chart_index),
+                chart.chart_xml.clone(),
+            ));
+            entries.push((
+                format!("ppt/charts/_rels/chart{}.xml.rels", chart.chart_index),
+                chart_rels_xml(chart.chart_index)?,
+            ));
+            entries.push((
+                format!(
+                    "ppt/embeddings/Microsoft_Excel_Worksheet{}.xlsx",
+                    chart.chart_index
+                ),
+                chart.xlsx_bytes.clone(),
+            ));
         }
 
         if let Some(notes_text) = &slide.notes {
@@ -685,6 +759,57 @@ fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
         anyhow::bail!("orphan notesMaster present without any notesSlides");
     }
 
+    // Chart + embedded xlsx integrity check
+    let entries_map: HashMap<&str, &[u8]> = entries
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    for &path in &paths {
+        if path.starts_with("ppt/charts/chart") && path.ends_with(".xml") {
+            let num = path
+                .trim_start_matches("ppt/charts/chart")
+                .trim_end_matches(".xml");
+            let chart_rels = format!("ppt/charts/_rels/chart{num}.xml.rels");
+            let xlsx_path = format!("ppt/embeddings/Microsoft_Excel_Worksheet{num}.xlsx");
+            let targets = rels_targets
+                .get(chart_rels.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing {chart_rels}"))?;
+            if !targets.iter().any(|t| t == &xlsx_path) {
+                anyhow::bail!("{chart_rels}: missing relationship to {xlsx_path}");
+            }
+            let xlsx_bytes = entries_map
+                .get(xlsx_path.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing embedded workbook {xlsx_path}"))?;
+            verify_embedded_xlsx(&xlsx_path, xlsx_bytes)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn verify_embedded_xlsx(path: &str, bytes: &[u8]) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .with_context(|| format!("{path}: invalid embedded xlsx zip"))?;
+    let mut seen_sheet = false;
+    for i in 0..archive.len() {
+        let mut file = archive
+            .by_index(i)
+            .with_context(|| format!("{path}: failed to read entry {i}"))?;
+        let name = file.name().to_string();
+        if name == "xl/worksheets/sheet1.xml" {
+            seen_sheet = true;
+        }
+        if name.ends_with(".xml") || name.ends_with(".rels") {
+            let mut xml = String::new();
+            file.read_to_string(&mut xml)
+                .with_context(|| format!("{path}!{name}: invalid UTF-8"))?;
+            roxmltree::Document::parse(&xml)
+                .with_context(|| format!("{path}!{name}: invalid XML"))?;
+        }
+    }
+    if !seen_sheet {
+        anyhow::bail!("{path}: missing xl/worksheets/sheet1.xml");
+    }
     Ok(())
 }
 
@@ -766,6 +891,7 @@ fn write_relationships_ext(rels: &[(&str, &str, &str, Option<&str>)]) -> Result<
 fn content_types_xml(
     slide_count: usize,
     notes_indices: &[usize],
+    chart_indices: &[usize],
     media_types: &BTreeMap<&'static str, &'static str>,
 ) -> Result<Vec<u8>> {
     let mut writer = new_xml_writer()?;
@@ -855,6 +981,13 @@ fn content_types_xml(
                 "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
             ));
         }
+    }
+
+    for &i in chart_indices {
+        overrides.push((
+            format!("/ppt/charts/chart{i}.xml"),
+            "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+        ));
     }
 
     for (part_name, content_type) in overrides {
@@ -950,6 +1083,7 @@ fn slide_rels_xml(
     has_notes: bool,
     images: &[EmbeddedImage],
     hyperlinks: &[ExternalHyperlink],
+    charts: &[EmbeddedChart],
 ) -> Result<Vec<u8>> {
     let mut owned: Vec<(String, &'static str, String, Option<&'static str>)> = vec![(
         "rId1".to_string(),
@@ -982,6 +1116,15 @@ fn slide_rels_xml(
             REL_HYPERLINK,
             link.target_url.clone(),
             Some("External"),
+        ));
+    }
+
+    for chart in charts {
+        owned.push((
+            chart.rel_id.clone(),
+            REL_CHART,
+            format!("../charts/chart{}.xml", chart.chart_index),
+            None,
         ));
     }
 
@@ -1255,7 +1398,7 @@ mod tests {
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).expect("entry by index");
             let name = file.name().to_string();
-            if name.starts_with("ppt/media/") {
+            if !(name.ends_with(".xml") || name.ends_with(".rels")) {
                 continue;
             }
             let mut xml = String::new();
@@ -1443,5 +1586,77 @@ mod tests {
         let mut neg_ext = base;
         neg_ext[2].1 = br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:defaultTextStyle/><a:ext cx="-1" cy="10"/></p:presentation>"#.to_vec();
         assert!(verify_pptx_package(&neg_ext).is_err());
+    }
+
+    #[test]
+    fn builds_pptx_with_native_charts_and_embedded_xlsx() {
+        let svg1 = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+            <rect width="1280" height="720" fill="#FFFFFF"/>
+            <g data-pptx-replace-with="chart" data-x="60" data-y="120" data-width="560" data-height="420">
+                <metadata type="application/json">
+                    {"type":"column","title":"売上推移","categories":["2023","2024","2025"],"series":[{"name":"A社","values":[120,145,168],"color":"#2563EB"},{"name":"B社","values":[95,110,132],"color":"#F97316"}]}
+                </metadata>
+                <rect x="60" y="120" width="560" height="420" fill="#F8FAFC"/>
+            </g>
+            <g data-pptx-replace-with="chart" data-x="660" data-y="120" data-width="560" data-height="420">
+                <metadata type="application/json">
+                    {"type":"line","title":"利益率推移","categories":["2023","2024","2025"],"series":[{"name":"A社","values":[8.2,9.1,10.4]}]}
+                </metadata>
+                <rect x="660" y="120" width="560" height="420" fill="#F8FAFC"/>
+            </g>
+        </svg>"##;
+        let svg2 = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+            <rect width="1280" height="720" fill="#FFFFFF"/>
+            <g data-pptx-replace-with="chart" data-x="60" data-y="120" data-width="560" data-height="420">
+                <metadata type="application/json">
+                    {"type":"bar","title":"部門別売上","categories":["生命","損害","資産運用"],"series":[{"name":"FY25","values":[320,180,95]}]}
+                </metadata>
+                <rect x="60" y="120" width="560" height="420" fill="#F8FAFC"/>
+            </g>
+            <g data-pptx-replace-with="chart" data-x="660" data-y="120" data-width="560" data-height="420">
+                <metadata type="application/json">
+                    {"type":"pie","title":"構成比","categories":["国内","海外","その他"],"series":[{"name":"比率","values":[62,28,10]}]}
+                </metadata>
+                <rect x="660" y="120" width="560" height="420" fill="#F8FAFC"/>
+            </g>
+        </svg>"##;
+
+        let slides = vec![
+            SlideInput {
+                svg: svg1.to_string(),
+                speaker_notes: Some("縦棒・折れ線のネイティブグラフ検証".to_string()),
+            },
+            SlideInput {
+                svg: svg2.to_string(),
+                speaker_notes: None,
+            },
+        ];
+
+        let bytes = build_pptx_from_svgs_with_options(&slides, None, true)
+            .expect("build native charts pptx");
+        let mut archive = assert_all_xml_well_formed(bytes);
+
+        for i in 1..=4 {
+            assert!(archive.by_name(&format!("ppt/charts/chart{i}.xml")).is_ok());
+            assert!(
+                archive
+                    .by_name(&format!("ppt/charts/_rels/chart{i}.xml.rels"))
+                    .is_ok()
+            );
+            assert!(
+                archive
+                    .by_name(&format!("ppt/embeddings/Microsoft_Excel_Worksheet{i}.xlsx"))
+                    .is_ok()
+            );
+        }
+
+        let mut slide1_xml = String::new();
+        archive
+            .by_name("ppt/slides/slide1.xml")
+            .expect("slide1")
+            .read_to_string(&mut slide1_xml)
+            .expect("read slide1");
+        assert!(slide1_xml.contains("<p:graphicFrame>"));
+        assert!(slide1_xml.contains("http://schemas.openxmlformats.org/drawingml/2006/chart"));
     }
 }

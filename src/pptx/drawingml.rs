@@ -14,6 +14,7 @@ use svgtypes::{
     Color, PathParser, PathSegment, PointsParser, TransformListParser, TransformListToken,
 };
 
+use super::chart::{EmbeddedChart, NS_CHART, build_chart_assets};
 use super::{
     NS_DOC_RELS, NS_DRAWINGML, NS_PRESENTATIONML, SLIDE_HEIGHT_16_9_EMU, SLIDE_WIDTH_16_9_EMU,
 };
@@ -44,6 +45,7 @@ pub struct ConvertedSlide {
     pub xml: Vec<u8>,
     pub images: Vec<EmbeddedImage>,
     pub hyperlinks: Vec<ExternalHyperlink>,
+    pub charts: Vec<EmbeddedChart>,
 }
 
 #[derive(Debug, Clone)]
@@ -373,7 +375,7 @@ enum PathCmd {
     Close,
 }
 
-struct SlideBuilder<'a, 'b> {
+struct SlideBuilder<'a, 'b, 'c> {
     writer: Writer<Cursor<Vec<u8>>>,
     view_box: ViewBox,
     next_shape_id: u32,
@@ -381,6 +383,9 @@ struct SlideBuilder<'a, 'b> {
     gradients: HashMap<String, GradientDef>,
     images: Vec<EmbeddedImage>,
     hyperlinks: Vec<ExternalHyperlink>,
+    charts: Vec<EmbeddedChart>,
+    native_charts: bool,
+    next_chart_index: &'c mut usize,
     active_link_rid: Option<String>,
     id_map: HashMap<String, Node<'b, 'b>>,
     use_stack: Vec<String>,
@@ -404,6 +409,24 @@ pub fn svg_to_slide_with_base(
     svg: &str,
     slide_index: usize,
     allowed_base_dir: Option<&Path>,
+) -> Result<ConvertedSlide> {
+    let mut next_chart_index = 1usize;
+    svg_to_slide_with_options(
+        svg,
+        slide_index,
+        allowed_base_dir,
+        false,
+        &mut next_chart_index,
+    )
+}
+
+/// Converts a validated SVG slide document with optional native chart replacement.
+pub fn svg_to_slide_with_options(
+    svg: &str,
+    slide_index: usize,
+    allowed_base_dir: Option<&Path>,
+    native_charts: bool,
+    next_chart_index: &mut usize,
 ) -> Result<ConvertedSlide> {
     let doc = Document::parse(svg).context("failed to parse SVG XML")?;
     let root = doc.root_element();
@@ -467,6 +490,9 @@ pub fn svg_to_slide_with_base(
         gradients,
         images: Vec::new(),
         hyperlinks: Vec::new(),
+        charts: Vec::new(),
+        native_charts,
+        next_chart_index,
         active_link_rid: None,
         id_map,
         use_stack: Vec::new(),
@@ -483,6 +509,7 @@ pub fn svg_to_slide_with_base(
         mut writer,
         images,
         hyperlinks,
+        charts,
         ..
     } = builder;
     writer.write_event(Event::End(BytesEnd::new("p:spTree")))?;
@@ -497,10 +524,11 @@ pub fn svg_to_slide_with_base(
         xml: writer.into_inner().into_inner(),
         images,
         hyperlinks,
+        charts,
     })
 }
 
-impl<'b> SlideBuilder<'_, 'b> {
+impl<'b> SlideBuilder<'_, 'b, '_> {
     fn alloc_id(&mut self) -> u32 {
         let id = self.next_shape_id;
         self.next_shape_id += 1;
@@ -536,7 +564,13 @@ impl<'b> SlideBuilder<'_, 'b> {
         let tag = node.tag_name().name();
         if matches!(
             tag,
-            "defs" | "title" | "desc" | "linearGradient" | "radialGradient" | "clipPath"
+            "defs"
+                | "title"
+                | "desc"
+                | "metadata"
+                | "linearGradient"
+                | "radialGradient"
+                | "clipPath"
         ) {
             return Ok(());
         }
@@ -545,6 +579,9 @@ impl<'b> SlideBuilder<'_, 'b> {
         let transform = parent_transform.multiply(parse_transform_attr(node));
 
         match tag {
+            "g" if self.native_charts && crate::svg::is_chart_marker_group(node) => {
+                self.emit_native_chart(node)?;
+            }
             "g" | "svg" => {
                 for child in node.children().filter(|n| n.is_element()) {
                     self.emit_node(child, &style, transform)?;
@@ -1357,6 +1394,71 @@ impl<'b> SlideBuilder<'_, 'b> {
             .write_event(Event::End(BytesEnd::new("p:spPr")))?;
         self.write_empty_tx_body()?;
         self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
+        Ok(())
+    }
+
+    fn emit_native_chart(&mut self, node: Node<'b, 'b>) -> Result<()> {
+        let (spec, bounds) =
+            crate::svg::parse_and_validate_chart_group(node).map_err(|msg| anyhow::anyhow!(msg))?;
+        let chart_index = *self.next_chart_index;
+        *self.next_chart_index += 1;
+        let rel_id = format!("rId{}", 2000 + self.charts.len() + 1);
+        let embedded = build_chart_assets(&spec, rel_id.clone(), chart_index)?;
+        self.charts.push(embedded);
+
+        let x = ((bounds.x - self.view_box.min_x) * self.view_box.scale_x()).round() as i64;
+        let y = ((bounds.y - self.view_box.min_y) * self.view_box.scale_y()).round() as i64;
+        let cx = ((bounds.width * self.view_box.scale_x()).round() as i64).max(1);
+        let cy = ((bounds.height * self.view_box.scale_y()).round() as i64).max(1);
+
+        let shape_id = self.alloc_id().to_string();
+        let name = format!("Chart {chart_index}");
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:graphicFrame")))?;
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:nvGraphicFramePr")))?;
+        self.write_c_nv_pr(&shape_id, &name)?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("p:cNvGraphicFramePr")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("p:nvPr")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:nvGraphicFramePr")))?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:xfrm")))?;
+        let x_s = x.to_string();
+        let y_s = y.to_string();
+        let cx_s = cx.to_string();
+        let cy_s = cy.to_string();
+        let mut off = BytesStart::new("a:off");
+        off.push_attribute(("x", x_s.as_str()));
+        off.push_attribute(("y", y_s.as_str()));
+        self.writer.write_event(Event::Empty(off))?;
+        let mut ext = BytesStart::new("a:ext");
+        ext.push_attribute(("cx", cx_s.as_str()));
+        ext.push_attribute(("cy", cy_s.as_str()));
+        self.writer.write_event(Event::Empty(ext))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:xfrm")))?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:graphic")))?;
+        let mut gd = BytesStart::new("a:graphicData");
+        gd.push_attribute(("uri", NS_CHART));
+        self.writer.write_event(Event::Start(gd))?;
+        let mut chart_el = BytesStart::new("c:chart");
+        chart_el.push_attribute(("xmlns:c", NS_CHART));
+        chart_el.push_attribute(("xmlns:r", NS_DOC_RELS));
+        chart_el.push_attribute(("r:id", rel_id.as_str()));
+        self.writer.write_event(Event::Empty(chart_el))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:graphicData")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:graphic")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:graphicFrame")))?;
         Ok(())
     }
 

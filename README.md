@@ -86,9 +86,9 @@ rust-pptx check slide1.svg slide2.svg [--json]
 # SVG の PNG プレビュー生成
 rust-pptx preview -i slide1.svg -o preview.png [--scale 1.0]
 
-# ローカル SVG 群、または SQLite 上のプロジェクトから PPTX を生成
-rust-pptx build -o deck.pptx -i slide1.svg -i slide2.svg
-rust-pptx build -o deck.pptx --project <project_id>
+# ローカル SVG 群、または SQLite 上のプロジェクトから PPTX を生成（--native-charts でネイティブグラフ出力）
+rust-pptx build -o deck.pptx -i slide1.svg -i slide2.svg [--native-charts]
+rust-pptx build -o deck.pptx --project <project_id> [--native-charts]
 
 # 保存済みプロジェクト・履歴の確認
 rust-pptx project list
