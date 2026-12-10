@@ -628,6 +628,7 @@ mod tests {
                     project_dir: None,
                     canvas_format: "16:9".to_string(),
                     design_spec: None,
+                    brand_id: None,
                 })
                 .expect("create project");
             store
@@ -636,6 +637,7 @@ mod tests {
                     page_index: 1,
                     title: Some("Slide 1".to_string()),
                     page_rhythm: None,
+                    layout_id: None,
                     svg_content: valid_svg.to_string(),
                     speaker_notes: Some("CLI note".to_string()),
                     validation_status: ValidationStatus::Valid,

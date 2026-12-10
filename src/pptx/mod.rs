@@ -1,5 +1,6 @@
 pub mod chart;
 pub mod drawingml;
+pub mod import_kit;
 pub mod roundtrip;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

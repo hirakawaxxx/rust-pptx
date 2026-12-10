@@ -11,7 +11,7 @@ use super::models::{
     Slide, SlideRevision, SlideWithRevision, UpsertSlideInput, ValidationStatus,
 };
 
-fn now_iso8601() -> String {
+pub(super) fn now_iso8601() -> String {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -42,7 +42,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y + i64::from(m <= 2), m as u32, d as u32)
 }
 
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
 
@@ -53,8 +53,9 @@ fn map_project(row: &Row<'_>) -> rusqlite::Result<Project> {
         project_dir: row.get(2)?,
         canvas_format: row.get(3)?,
         design_spec: row.get(4)?,
-        created_at: row.get(5)?,
-        updated_at: row.get(6)?,
+        brand_id: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
     })
 }
 
@@ -84,7 +85,10 @@ fn map_slide_revision(row: &Row<'_>, offset: usize) -> rusqlite::Result<SlideRev
     })
 }
 
-fn parse_opt_page_rhythm(col: usize, raw: Option<String>) -> rusqlite::Result<Option<PageRhythm>> {
+pub(super) fn parse_opt_page_rhythm(
+    col: usize,
+    raw: Option<String>,
+) -> rusqlite::Result<Option<PageRhythm>> {
     raw.map(|s| {
         PageRhythm::from_str(&s).map_err(|err| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -108,10 +112,11 @@ fn map_slide_with_revision(row: &Row<'_>) -> rusqlite::Result<SlideWithRevision>
         page_index: row.get(2)?,
         title: row.get(3)?,
         page_rhythm,
-        current_revision_id: row.get(5)?,
-        updated_at: row.get(6)?,
+        layout_id: row.get(5)?,
+        current_revision_id: row.get(6)?,
+        updated_at: row.get(7)?,
     };
-    let revision = map_slide_revision(row, 7)?;
+    let revision = map_slide_revision(row, 8)?;
     Ok(SlideWithRevision { slide, revision })
 }
 
@@ -144,19 +149,21 @@ impl Store {
             project_dir: input.project_dir,
             canvas_format: input.canvas_format,
             design_spec: input.design_spec,
+            brand_id: input.brand_id,
             created_at: now.clone(),
             updated_at: now,
         };
 
         self.connection().execute(
-            "INSERT INTO projects (id, name, project_dir, canvas_format, design_spec, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO projects (id, name, project_dir, canvas_format, design_spec, brand_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 project.id,
                 project.name,
                 project.project_dir,
                 project.canvas_format,
                 project.design_spec,
+                project.brand_id,
                 project.created_at,
                 project.updated_at,
             ],
@@ -170,7 +177,7 @@ impl Store {
         let project = self
             .connection()
             .query_row(
-                "SELECT id, name, project_dir, canvas_format, design_spec, created_at, updated_at
+                "SELECT id, name, project_dir, canvas_format, design_spec, brand_id, created_at, updated_at
                  FROM projects
                  WHERE id = ?1",
                 params![project_id],
@@ -183,7 +190,7 @@ impl Store {
     /// Lists all projects ordered by most recently updated first.
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self.connection().prepare(
-            "SELECT id, name, project_dir, canvas_format, design_spec, created_at, updated_at
+            "SELECT id, name, project_dir, canvas_format, design_spec, brand_id, created_at, updated_at
              FROM projects
              ORDER BY updated_at DESC, created_at DESC",
         )?;
@@ -203,6 +210,7 @@ impl Store {
                 p.name,
                 p.canvas_format,
                 p.project_dir,
+                p.brand_id,
                 p.updated_at,
                 (SELECT COUNT(*) FROM slides s WHERE s.project_id = p.id) AS slide_count,
                 (SELECT COUNT(*)
@@ -220,19 +228,20 @@ impl Store {
              ORDER BY p.updated_at DESC, p.created_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
-            let slide_count: i64 = row.get(5)?;
-            let invalid_count: i64 = row.get(6)?;
-            let export_count: i64 = row.get(7)?;
+            let slide_count: i64 = row.get(6)?;
+            let invalid_count: i64 = row.get(7)?;
+            let export_count: i64 = row.get(8)?;
             Ok(ProjectSummary {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 canvas_format: row.get(2)?,
                 project_dir: row.get(3)?,
-                updated_at: row.get(4)?,
+                brand_id: row.get(4)?,
+                updated_at: row.get(5)?,
                 slide_count: slide_count.max(0) as usize,
                 invalid_count: invalid_count.max(0) as usize,
                 export_count: export_count.max(0) as usize,
-                cover_svg: row.get(8)?,
+                cover_svg: row.get(9)?,
             })
         })?;
         let mut summaries = Vec::new();
@@ -274,27 +283,30 @@ impl Store {
 
         let candidate_slide_id = new_id();
         let rhythm_str = input.page_rhythm.map(PageRhythm::as_str);
-        let (slide_id, effective_title, effective_rhythm_raw): (
+        let (slide_id, effective_title, effective_rhythm_raw, effective_layout_id): (
             String,
             Option<String>,
             Option<String>,
+            Option<String>,
         ) = tx.query_row(
-            "INSERT INTO slides (id, project_id, page_index, title, page_rhythm, current_revision_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)
+            "INSERT INTO slides (id, project_id, page_index, title, page_rhythm, layout_id, current_revision_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)
              ON CONFLICT(project_id, page_index) DO UPDATE SET
                 title = COALESCE(excluded.title, slides.title),
                 page_rhythm = COALESCE(excluded.page_rhythm, slides.page_rhythm),
+                layout_id = COALESCE(excluded.layout_id, slides.layout_id),
                 updated_at = excluded.updated_at
-             RETURNING id, title, page_rhythm",
+             RETURNING id, title, page_rhythm, layout_id",
             params![
                 candidate_slide_id,
                 input.project_id,
                 input.page_index,
                 input.title,
                 rhythm_str,
+                input.layout_id,
                 now,
             ],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         let effective_rhythm = effective_rhythm_raw
             .as_deref()
@@ -347,6 +359,7 @@ impl Store {
             page_index: input.page_index,
             title: effective_title,
             page_rhythm: effective_rhythm,
+            layout_id: effective_layout_id,
             current_revision_id: Some(revision_id.clone()),
             updated_at: now.clone(),
         };
@@ -375,7 +388,7 @@ impl Store {
             .connection()
             .query_row(
                 "SELECT
-                    s.id, s.project_id, s.page_index, s.title, s.page_rhythm, s.current_revision_id, s.updated_at,
+                    s.id, s.project_id, s.page_index, s.title, s.page_rhythm, s.layout_id, s.current_revision_id, s.updated_at,
                     r.id, r.slide_id, r.revision_no, r.svg_content, r.speaker_notes,
                     r.validation_status, r.validation_errors_json, r.change_summary, r.created_at
                  FROM slides s
@@ -392,7 +405,7 @@ impl Store {
     pub fn list_slides(&self, project_id: &str) -> Result<Vec<SlideWithRevision>> {
         let mut stmt = self.connection().prepare(
             "SELECT
-                s.id, s.project_id, s.page_index, s.title, s.page_rhythm, s.current_revision_id, s.updated_at,
+                s.id, s.project_id, s.page_index, s.title, s.page_rhythm, s.layout_id, s.current_revision_id, s.updated_at,
                 r.id, r.slide_id, r.revision_no, r.svg_content, r.speaker_notes,
                 r.validation_status, r.validation_errors_json, r.change_summary, r.created_at
              FROM slides s
@@ -539,6 +552,7 @@ mod tests {
             project_dir: Some("/tmp/demo-deck".to_string()),
             canvas_format: "16:9".to_string(),
             design_spec: None,
+            brand_id: None,
         }
     }
 
@@ -585,6 +599,7 @@ mod tests {
                 page_index: 1,
                 title: Some("Cover".to_string()),
                 page_rhythm: Some(PageRhythm::Anchor),
+                layout_id: None,
                 svg_content: "<svg><rect id=\"v1\"/></svg>".to_string(),
                 speaker_notes: Some("Intro notes".to_string()),
                 validation_status: ValidationStatus::Valid,
@@ -607,6 +622,7 @@ mod tests {
                 page_index: 1,
                 title: None,
                 page_rhythm: None,
+                layout_id: None,
                 svg_content: "<svg><rect id=\"v2\"/></svg>".to_string(),
                 speaker_notes: Some("Revised notes".to_string()),
                 validation_status: ValidationStatus::Invalid,
@@ -627,6 +643,7 @@ mod tests {
                 page_index: 2,
                 title: Some("Agenda".to_string()),
                 page_rhythm: Some(PageRhythm::Breathing),
+                layout_id: None,
                 svg_content: "<svg><text>Agenda</text></svg>".to_string(),
                 speaker_notes: None,
                 validation_status: ValidationStatus::Unchecked,
@@ -676,6 +693,7 @@ mod tests {
                 page_index: 1,
                 title: Some("Cover Final".to_string()),
                 page_rhythm: Some(PageRhythm::Dense),
+                layout_id: None,
                 svg_content: "<svg><rect id=\"v3\"/></svg>".to_string(),
                 speaker_notes: None,
                 validation_status: ValidationStatus::Valid,

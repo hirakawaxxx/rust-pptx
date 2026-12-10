@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <g data-pptx-placeholder="title" data-pptx-bounds="64 48 1152 64">
+    <text x="64" y="92" font-family="sans-serif" font-size="30" font-weight="700" fill="#18181B">Structured Comparison Across Key Criteria</text>
+  </g>
+  <g data-pptx-placeholder="table" data-pptx-bounds="64 148 1152 480">
+    <rect x="64" y="148" width="1152" height="52" fill="#F4F4F5"/>
+    <line x1="64" y1="148" x2="1216" y2="148" stroke="#18181B" stroke-width="2"/>
+    <line x1="64" y1="200" x2="1216" y2="200" stroke="#18181B" stroke-width="1"/>
+    <text x="84" y="180" font-family="sans-serif" font-size="14" font-weight="700" fill="#18181B">CRITERION</text>
+    <text x="360" y="180" font-family="sans-serif" font-size="14" font-weight="700" fill="#18181B">OPTION A</text>
+    <text x="650" y="180" font-family="sans-serif" font-size="14" font-weight="700" fill="#18181B">OPTION B</text>
+    <text x="940" y="180" font-family="sans-serif" font-size="14" font-weight="700" fill="#18181B">RECOMMENDED</text>
+    <text x="84" y="256" font-family="sans-serif" font-size="16" font-weight="700" fill="#18181B">Dimension 1</text>
+    <text x="360" y="256" font-family="sans-serif" font-size="15" fill="#52525B">Baseline metric</text>
+    <text x="650" y="256" font-family="sans-serif" font-size="15" fill="#52525B">Alternative metric</text>
+    <text x="940" y="256" font-family="sans-serif" font-size="15" font-weight="700" fill="#18181B">Target advantage</text>
+    <line x1="64" y1="296" x2="1216" y2="296" stroke="#E4E4E7" stroke-width="1"/>
+    <text x="84" y="352" font-family="sans-serif" font-size="16" font-weight="700" fill="#18181B">Dimension 2</text>
+    <text x="360" y="352" font-family="sans-serif" font-size="15" fill="#52525B">Baseline metric</text>
+    <text x="650" y="352" font-family="sans-serif" font-size="15" fill="#52525B">Alternative metric</text>
+    <text x="940" y="352" font-family="sans-serif" font-size="15" font-weight="700" fill="#18181B">Target advantage</text>
+    <line x1="64" y1="392" x2="1216" y2="392" stroke="#E4E4E7" stroke-width="1"/>
+    <text x="84" y="448" font-family="sans-serif" font-size="16" font-weight="700" fill="#18181B">Dimension 3</text>
+    <text x="360" y="448" font-family="sans-serif" font-size="15" fill="#52525B">Baseline metric</text>
+    <text x="650" y="448" font-family="sans-serif" font-size="15" fill="#52525B">Alternative metric</text>
+    <text x="940" y="448" font-family="sans-serif" font-size="15" font-weight="700" fill="#18181B">Target advantage</text>
+    <line x1="64" y1="488" x2="1216" y2="488" stroke="#E4E4E7" stroke-width="1"/>
+    <text x="84" y="544" font-family="sans-serif" font-size="16" font-weight="700" fill="#18181B">Dimension 4</text>
+    <text x="360" y="544" font-family="sans-serif" font-size="15" fill="#52525B">Baseline metric</text>
+    <text x="650" y="544" font-family="sans-serif" font-size="15" fill="#52525B">Alternative metric</text>
+    <text x="940" y="544" font-family="sans-serif" font-size="15" font-weight="700" fill="#18181B">Target advantage</text>
+    <line x1="64" y1="584" x2="1216" y2="584" stroke="#18181B" stroke-width="1"/>
+  </g>
+  <g data-pptx-placeholder="footer" data-pptx-bounds="64 660 1152 28">
+    <text x="64" y="680" font-family="sans-serif" font-size="12" fill="#71717A">Note: Hairline table without heavy boxes</text>
+  </g>
+</svg>

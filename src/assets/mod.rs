@@ -1,5 +1,7 @@
 //! Embedded prompts and SVG contract documentation compiled directly into the binary.
 
+pub mod design_kits;
+
 /// Strategist role prompt for creating presentation design specifications (`design_spec`).
 pub const STRATEGIST_PROMPT: &str = include_str!("../../assets/prompts/strategist.md");
 
