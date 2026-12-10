@@ -71,7 +71,7 @@ fn verify_pptx_archive(path: &PathBuf) -> ZipArchive<Cursor<Vec<u8>>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("open pptx zip");
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).expect("zip entry");
-        let name = entry.name().to_string();
+        let name = entry.name().expect("zip entry name").into_owned();
         if name.starts_with("ppt/media/") {
             continue;
         }
