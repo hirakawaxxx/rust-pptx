@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::Store;
 use super::models::{
-    CreateProjectInput, ExportRecord, Project, ProjectSummary, RecordExportInput, Slide,
-    SlideRevision, SlideWithRevision, UpsertSlideInput, ValidationStatus,
+    CreateProjectInput, ExportRecord, PageRhythm, Project, ProjectSummary, RecordExportInput,
+    Slide, SlideRevision, SlideWithRevision, UpsertSlideInput, ValidationStatus,
 };
 
 fn now_iso8601() -> String {
@@ -57,16 +57,34 @@ fn map_slide_revision(row: &Row<'_>, offset: usize) -> rusqlite::Result<SlideRev
     })
 }
 
+fn parse_opt_page_rhythm(col: usize, raw: Option<String>) -> rusqlite::Result<Option<PageRhythm>> {
+    raw.map(|s| {
+        PageRhythm::from_str(&s).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                col,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    err.to_string(),
+                )),
+            )
+        })
+    })
+    .transpose()
+}
+
 fn map_slide_with_revision(row: &Row<'_>) -> rusqlite::Result<SlideWithRevision> {
+    let page_rhythm = parse_opt_page_rhythm(4, row.get(4)?)?;
     let slide = Slide {
         id: row.get(0)?,
         project_id: row.get(1)?,
         page_index: row.get(2)?,
         title: row.get(3)?,
-        current_revision_id: row.get(4)?,
-        updated_at: row.get(5)?,
+        page_rhythm,
+        current_revision_id: row.get(5)?,
+        updated_at: row.get(6)?,
     };
-    let revision = map_slide_revision(row, 6)?;
+    let revision = map_slide_revision(row, 7)?;
     Ok(SlideWithRevision { slide, revision })
 }
 
@@ -228,22 +246,33 @@ impl Store {
             .context("failed to start upsert_slide transaction")?;
 
         let candidate_slide_id = new_id();
-        let (slide_id, effective_title): (String, Option<String>) = tx.query_row(
-            "INSERT INTO slides (id, project_id, page_index, title, current_revision_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5)
+        let rhythm_str = input.page_rhythm.map(PageRhythm::as_str);
+        let (slide_id, effective_title, effective_rhythm_raw): (
+            String,
+            Option<String>,
+            Option<String>,
+        ) = tx.query_row(
+            "INSERT INTO slides (id, project_id, page_index, title, page_rhythm, current_revision_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)
              ON CONFLICT(project_id, page_index) DO UPDATE SET
                 title = COALESCE(excluded.title, slides.title),
+                page_rhythm = COALESCE(excluded.page_rhythm, slides.page_rhythm),
                 updated_at = excluded.updated_at
-             RETURNING id, title",
+             RETURNING id, title, page_rhythm",
             params![
                 candidate_slide_id,
                 input.project_id,
                 input.page_index,
                 input.title,
+                rhythm_str,
                 now,
             ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        let effective_rhythm = effective_rhythm_raw
+            .as_deref()
+            .map(PageRhythm::from_str)
+            .transpose()?;
 
         let max_rev: i64 = tx.query_row(
             "SELECT COALESCE(MAX(revision_no), 0) FROM slide_revisions WHERE slide_id = ?1",
@@ -290,6 +319,7 @@ impl Store {
             project_id: input.project_id,
             page_index: input.page_index,
             title: effective_title,
+            page_rhythm: effective_rhythm,
             current_revision_id: Some(revision_id.clone()),
             updated_at: now.clone(),
         };
@@ -318,7 +348,7 @@ impl Store {
             .connection()
             .query_row(
                 "SELECT
-                    s.id, s.project_id, s.page_index, s.title, s.current_revision_id, s.updated_at,
+                    s.id, s.project_id, s.page_index, s.title, s.page_rhythm, s.current_revision_id, s.updated_at,
                     r.id, r.slide_id, r.revision_no, r.svg_content, r.speaker_notes,
                     r.validation_status, r.validation_errors_json, r.change_summary, r.created_at
                  FROM slides s
@@ -335,7 +365,7 @@ impl Store {
     pub fn list_slides(&self, project_id: &str) -> Result<Vec<SlideWithRevision>> {
         let mut stmt = self.connection().prepare(
             "SELECT
-                s.id, s.project_id, s.page_index, s.title, s.current_revision_id, s.updated_at,
+                s.id, s.project_id, s.page_index, s.title, s.page_rhythm, s.current_revision_id, s.updated_at,
                 r.id, r.slide_id, r.revision_no, r.svg_content, r.speaker_notes,
                 r.validation_status, r.validation_errors_json, r.change_summary, r.created_at
              FROM slides s
@@ -527,6 +557,7 @@ mod tests {
                 project_id: project.id.clone(),
                 page_index: 1,
                 title: Some("Cover".to_string()),
+                page_rhythm: Some(PageRhythm::Anchor),
                 svg_content: "<svg><rect id=\"v1\"/></svg>".to_string(),
                 speaker_notes: Some("Intro notes".to_string()),
                 validation_status: ValidationStatus::Valid,
@@ -536,17 +567,19 @@ mod tests {
             .expect("upsert rev 1");
         assert_eq!(rev1.revision.revision_no, 1);
         assert_eq!(rev1.slide.title.as_deref(), Some("Cover"));
+        assert_eq!(rev1.slide.page_rhythm, Some(PageRhythm::Anchor));
         assert_eq!(
             rev1.slide.current_revision_id.as_deref(),
             Some(rev1.revision.id.as_str())
         );
 
-        // Revision 2 on the same page (title omitted -> keeps existing title)
+        // Revision 2 on the same page (title & rhythm omitted -> keeps existing)
         let rev2 = store
             .upsert_slide(UpsertSlideInput {
                 project_id: project.id.clone(),
                 page_index: 1,
                 title: None,
+                page_rhythm: None,
                 svg_content: "<svg><rect id=\"v2\"/></svg>".to_string(),
                 speaker_notes: Some("Revised notes".to_string()),
                 validation_status: ValidationStatus::Invalid,
@@ -556,6 +589,7 @@ mod tests {
             .expect("upsert rev 2");
         assert_eq!(rev2.slide.id, rev1.slide.id);
         assert_eq!(rev2.slide.title.as_deref(), Some("Cover"));
+        assert_eq!(rev2.slide.page_rhythm, Some(PageRhythm::Anchor));
         assert_eq!(rev2.revision.revision_no, 2);
         assert_eq!(rev2.revision.validation_status, ValidationStatus::Invalid);
 
@@ -565,6 +599,7 @@ mod tests {
                 project_id: project.id.clone(),
                 page_index: 2,
                 title: Some("Agenda".to_string()),
+                page_rhythm: Some(PageRhythm::Breathing),
                 svg_content: "<svg><text>Agenda</text></svg>".to_string(),
                 speaker_notes: None,
                 validation_status: ValidationStatus::Unchecked,
@@ -573,6 +608,7 @@ mod tests {
             })
             .expect("upsert page 2");
         assert_eq!(page2.slide.page_index, 2);
+        assert_eq!(page2.slide.page_rhythm, Some(PageRhythm::Breathing));
 
         // Verify list_slides ordering and active revisions
         let slides = store.list_slides(&project.id).expect("list slides");
@@ -612,6 +648,7 @@ mod tests {
                 project_id: project.id.clone(),
                 page_index: 1,
                 title: Some("Cover Final".to_string()),
+                page_rhythm: Some(PageRhythm::Dense),
                 svg_content: "<svg><rect id=\"v3\"/></svg>".to_string(),
                 speaker_notes: None,
                 validation_status: ValidationStatus::Valid,

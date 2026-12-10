@@ -547,7 +547,23 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .slide-item-code { font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); white-space: nowrap; }
+    .slide-item-code { font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+    .rhythm-meter {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      height: 11px;
+      vertical-align: middle;
+    }
+    .rhythm-meter i {
+      display: block;
+      width: 2px;
+      height: 10px;
+      background: rgba(154, 144, 133, 0.22);
+    }
+    .rhythm-meter[data-rhythm="dense"] i.on { background: var(--accent); box-shadow: 0 0 4px var(--accent-glow); }
+    .rhythm-meter[data-rhythm="anchor"] i.on { background: var(--accent-bright); }
+    .rhythm-meter[data-rhythm="breathing"] i.on { background: var(--ok); }
 
     .stage-col {
       display: grid;
@@ -855,6 +871,7 @@
             <span id="pageIndicator" class="mono" aria-live="polite">00 / 00</span>
             <button id="nextSlideBtn" type="button" class="plain sm" aria-label="次のスライド">NEXT</button>
             <span id="activeTitleLabel" class="stage-title"></span>
+            <span id="activeRhythmMeter"></span>
           </div>
           <div class="bar-group">
             <button id="modeSvgBtn" type="button" class="plain sm" aria-pressed="true">SVG</button>
@@ -1194,6 +1211,19 @@
         .join("");
     }
 
+    function renderRhythmMeter(rhythm) {
+      if (!rhythm) return "";
+      const map = {
+        dense: { count: 6, label: "RHYTHM: DENSE (情報密)" },
+        anchor: { count: 4, label: "RHYTHM: ANCHOR (軸・区切り)" },
+        breathing: { count: 2, label: "RHYTHM: BREATHING (余白・呼吸)" },
+      };
+      const cfg = map[rhythm];
+      if (!cfg) return "";
+      const bars = Array.from({ length: 6 }, (_, i) => `<i class="${i < cfg.count ? "on" : ""}"></i>`).join("");
+      return `<span class="rhythm-meter" data-rhythm="${esc(rhythm)}" title="${esc(cfg.label)}" aria-label="${esc(cfg.label)}">${bars}</span>`;
+    }
+
     function renderSlideList() {
       const slides = state.activeDetail?.slides || [];
       $("slideCountLabel").textContent = pad2(slides.length);
@@ -1219,7 +1249,7 @@
           <div class="slide-thumb" aria-hidden="true">${renderSafeSlidePreview(rev.svg_content, status)}</div>
           <div class="slide-item-foot">
             <span class="slide-item-title">${pad2(s.page_index)} · ${esc(s.title || "(untitled)")}</span>
-            <span class="slide-item-code">r${rev.revision_no} <span class="status-tag ${esc(status)}">${status === "valid" ? "OK" : status === "invalid" ? "ERR" : "?"}</span></span>
+            <span class="slide-item-code">${renderRhythmMeter(s.page_rhythm)}r${rev.revision_no} <span class="status-tag ${esc(status)}">${status === "valid" ? "OK" : status === "invalid" ? "ERR" : "?"}</span></span>
           </div>
         `;
         btn.onclick = () => {
@@ -1239,6 +1269,7 @@
         $("nextSlideBtn").disabled = true;
         $("pageIndicator").textContent = "00 / 00";
         $("activeTitleLabel").textContent = "";
+        $("activeRhythmMeter").innerHTML = "";
         $("canvasMount").innerHTML = `<div style="display:grid;place-items:center;height:100%;" class="mono muted">NO SLIDES</div>`;
         $("notesInput").value = "";
         return;
@@ -1249,6 +1280,7 @@
       $("nextSlideBtn").disabled = idx >= slides.length - 1;
       $("pageIndicator").textContent = `${pad2(item.slide.page_index)} / ${pad2(slides.length)}`;
       $("activeTitleLabel").textContent = item.slide.title || `Page ${item.slide.page_index}`;
+      $("activeRhythmMeter").innerHTML = renderRhythmMeter(item.slide.page_rhythm);
       $("notesInput").value = item.active_revision.speaker_notes || "";
 
       if (state.previewMode === "png") {

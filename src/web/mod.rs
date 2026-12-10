@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::mcp::AppState;
 use crate::pptx::{export_project_to_bytes, export_project_to_file};
-use crate::store::{ExportRecord, Project, Slide, SlideRevision, UpsertSlideInput};
+use crate::store::{ExportRecord, PageRhythm, Project, Slide, SlideRevision, UpsertSlideInput};
 use crate::svg::{ValidationError, render_svg_to_png_with_fontdb, validate_svg};
 
 #[derive(Debug, Serialize)]
@@ -33,6 +33,8 @@ pub struct ProjectDetailResponse {
 #[derive(Debug, Deserialize)]
 pub struct UpsertSlidePayload {
     pub title: Option<String>,
+    #[serde(default)]
+    pub page_rhythm: Option<PageRhythm>,
     pub svg_content: String,
     pub speaker_notes: Option<String>,
     pub change_summary: Option<String>,
@@ -238,6 +240,7 @@ async fn upsert_slide(
         project_id,
         page_index,
         title: payload.title,
+        page_rhythm: payload.page_rhythm,
         svg_content: payload.svg_content,
         speaker_notes: payload.speaker_notes,
         validation_status,
@@ -440,6 +443,7 @@ mod tests {
                     project_id: proj.id.clone(),
                     page_index: 1,
                     title: Some("Cover".to_string()),
+                    page_rhythm: Some(PageRhythm::Anchor),
                     svg_content: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#0B0A09"/></svg>"##.to_string(),
                     speaker_notes: Some("Initial notes".to_string()),
                     validation_status: ValidationStatus::Valid,

@@ -33,8 +33,8 @@ use tokio::net::TcpListener;
 
 use crate::assets;
 use crate::store::{
-    CreateProjectInput, ExportRecord, Project, Slide, SlideRevision, SlideWithRevision, Store,
-    UpsertSlideInput,
+    CreateProjectInput, ExportRecord, PageRhythm, Project, Slide, SlideRevision, SlideWithRevision,
+    Store, UpsertSlideInput,
 };
 use crate::svg::{
     ValidationReport, load_system_fontdb, render_svg_to_png_with_fontdb, validate_svg,
@@ -129,6 +129,9 @@ pub struct UpsertSlideParams {
     pub page_index: i64,
     /// Optional slide title.
     pub title: Option<String>,
+    /// Optional page density rhythm (`anchor`, `dense`, or `breathing`).
+    #[serde(default)]
+    pub page_rhythm: Option<PageRhythm>,
     /// SVG XML content for the slide.
     pub svg_content: String,
     /// Optional speaker notes text.
@@ -143,6 +146,7 @@ pub struct UpsertSlideResponse {
     pub project_id: String,
     pub page_index: i64,
     pub title: Option<String>,
+    pub page_rhythm: Option<PageRhythm>,
     pub revision_id: String,
     pub revision_no: i64,
     pub valid: bool,
@@ -165,6 +169,7 @@ pub struct GetSlideResponse {
     pub project_id: String,
     pub page_index: i64,
     pub title: Option<String>,
+    pub page_rhythm: Option<PageRhythm>,
     pub revision_id: String,
     pub revision_no: i64,
     pub svg_content: String,
@@ -318,6 +323,7 @@ impl RustPptxServer {
                 project_id: params.project_id,
                 page_index: params.page_index,
                 title: params.title,
+                page_rhythm: params.page_rhythm,
                 svg_content: params.svg_content,
                 speaker_notes: params.speaker_notes,
                 validation_status,
@@ -331,17 +337,27 @@ impl RustPptxServer {
             .iter()
             .map(|err| format!("[{}] {}", err.code, err.message))
             .collect();
-        let warning_messages = report
+        let mut warning_messages: Vec<String> = report
             .warnings
             .iter()
             .map(|warn| format!("[{}] {}", warn.code, warn.message))
             .collect();
+
+        if slide.page_rhythm == Some(PageRhythm::Dense)
+            && let Ok(all_slides) = store.list_slides(&slide.project_id)
+            && has_three_consecutive_dense(&all_slides, slide.page_index)
+        {
+            warning_messages.push(
+                "[consecutive_dense_slides] 3 or more consecutive 'dense' slides detected; consider inserting a 'breathing' slide for pacing".to_string(),
+            );
+        }
 
         Ok(Json(UpsertSlideResponse {
             slide_id: slide.id,
             project_id: slide.project_id,
             page_index: slide.page_index,
             title: slide.title,
+            page_rhythm: slide.page_rhythm,
             revision_id: revision.id,
             revision_no: revision.revision_no,
             valid: report.valid,
@@ -462,12 +478,40 @@ impl RustPptxServer {
     }
 }
 
+fn has_three_consecutive_dense(slides: &[SlideWithRevision], target_page: i64) -> bool {
+    let mut run = 0usize;
+    let mut prev_page: Option<i64> = None;
+    let mut includes_target = false;
+    for item in slides {
+        let is_contiguous = prev_page.is_none_or(|p| item.slide.page_index == p + 1);
+        if item.slide.page_rhythm == Some(PageRhythm::Dense) {
+            if !is_contiguous {
+                run = 0;
+                includes_target = false;
+            }
+            run += 1;
+            if item.slide.page_index == target_page {
+                includes_target = true;
+            }
+            if run >= 3 && includes_target {
+                return true;
+            }
+        } else {
+            run = 0;
+            includes_target = false;
+        }
+        prev_page = Some(item.slide.page_index);
+    }
+    false
+}
+
 fn build_get_slide_response(slide: Slide, revision: SlideRevision) -> GetSlideResponse {
     GetSlideResponse {
         slide_id: slide.id,
         project_id: slide.project_id,
         page_index: slide.page_index,
         title: slide.title,
+        page_rhythm: slide.page_rhythm,
         revision_id: revision.id,
         revision_no: revision.revision_no,
         svg_content: revision.svg_content,

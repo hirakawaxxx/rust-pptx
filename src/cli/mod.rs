@@ -635,6 +635,7 @@ mod tests {
                     project_id: proj.id.clone(),
                     page_index: 1,
                     title: Some("Slide 1".to_string()),
+                    page_rhythm: None,
                     svg_content: valid_svg.to_string(),
                     speaker_notes: Some("CLI note".to_string()),
                     validation_status: ValidationStatus::Valid,

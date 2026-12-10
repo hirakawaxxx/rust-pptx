@@ -7,11 +7,18 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "001_initial",
-    sql: include_str!("migrations/001_initial.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_initial",
+        sql: include_str!("migrations/001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "002_add_page_rhythm",
+        sql: include_str!("migrations/002_add_page_rhythm.sql"),
+    },
+];
 
 /// Returns the latest schema version defined in this binary.
 pub fn latest_version() -> u32 {

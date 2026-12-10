@@ -1,7 +1,43 @@
 use std::str::FromStr;
 
 use anyhow::{Result, bail};
+use rmcp::schemars;
 use serde::{Deserialize, Serialize};
+
+/// Per-page pacing / information density cadence (`ppt-master` `page_rhythm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PageRhythm {
+    /// Foundational page (cover, section divider, closing summary).
+    Anchor,
+    /// High-density analytical page (data tables, diagrams, multi-item breakdowns).
+    Dense,
+    /// High-whitespace breathing page (single focal point or key takeaway).
+    Breathing,
+}
+
+impl PageRhythm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anchor => "anchor",
+            Self::Dense => "dense",
+            Self::Breathing => "breathing",
+        }
+    }
+}
+
+impl FromStr for PageRhythm {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "anchor" => Ok(Self::Anchor),
+            "dense" => Ok(Self::Dense),
+            "breathing" => Ok(Self::Breathing),
+            other => bail!("unknown page_rhythm: {other} (expected anchor, dense, or breathing)"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +108,7 @@ pub struct Slide {
     pub project_id: String,
     pub page_index: i64,
     pub title: Option<String>,
+    pub page_rhythm: Option<PageRhythm>,
     pub current_revision_id: Option<String>,
     pub updated_at: String,
 }
@@ -100,6 +137,7 @@ pub struct UpsertSlideInput {
     pub project_id: String,
     pub page_index: i64,
     pub title: Option<String>,
+    pub page_rhythm: Option<PageRhythm>,
     pub svg_content: String,
     pub speaker_notes: Option<String>,
     pub validation_status: ValidationStatus,
