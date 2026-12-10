@@ -1,6 +1,6 @@
 pub mod drawingml;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Cursor, Write};
 use std::path::{Component, Path, PathBuf};
@@ -395,6 +395,7 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
     ];
 
     if has_notes {
+        entries.push(("ppt/theme/theme2.xml".to_string(), theme_xml().into_bytes()));
         entries.push((
             "ppt/notesMasters/notesMaster1.xml".to_string(),
             notes_master_xml().into_bytes(),
@@ -444,10 +445,15 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
 }
 
 /// Validates generated OOXML entries before writing the zip archive:
-/// XML well-formedness, `.rels` target existence, `[Content_Types].xml` overrides,
-/// per-part `cNvPr` ID uniqueness, and 6-digit hex `srgbClr` values.
+/// XML well-formedness, `.rels` target existence, bidirectional `[Content_Types].xml`
+/// coverage, notes master/slide domain integrity (including dedicated notesMaster theme),
+/// per-part `cNvPr` ID uniqueness/positivity, `a:ext` non-negativity, slide `p:sp`/`p:txBody`,
+/// `presentation.xml` `defaultTextStyle`/`sldId`, and 6-digit hex `srgbClr` values.
 fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
     let paths: HashSet<&str> = entries.iter().map(|(p, _)| p.as_str()).collect();
+    let mut rels_targets: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut has_notes_master_id_lst = false;
+
     for (path, bytes) in entries {
         if !(path.ends_with(".xml") || path.ends_with(".rels")) {
             continue;
@@ -459,6 +465,7 @@ fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
 
         if path.ends_with(".rels") {
             let mut seen_ids = HashSet::new();
+            let mut resolved_list = Vec::new();
             for node in doc
                 .descendants()
                 .filter(|n| n.tag_name().name() == "Relationship")
@@ -480,33 +487,98 @@ fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
                         "{path}: dangling relationship target {target:?} -> {resolved:?}"
                     );
                 }
+                resolved_list.push(resolved);
             }
+            rels_targets.insert(path.as_str(), resolved_list);
             continue;
         }
 
         if path == "[Content_Types].xml" {
-            for node in doc
-                .descendants()
-                .filter(|n| n.tag_name().name() == "Override")
-            {
-                if let Some(part) = node.attribute("PartName")
-                    && !paths.contains(part.trim_start_matches('/'))
+            let mut defaults: HashSet<String> = HashSet::new();
+            let mut overrides: HashSet<String> = HashSet::new();
+            for node in doc.descendants().filter(|n| n.is_element()) {
+                match node.tag_name().name() {
+                    "Default" => {
+                        if let Some(ext) = node.attribute("Extension") {
+                            defaults.insert(ext.to_ascii_lowercase());
+                        }
+                    }
+                    "Override" => {
+                        if let Some(part) = node.attribute("PartName") {
+                            let key = part.trim_start_matches('/');
+                            if !paths.contains(key) {
+                                anyhow::bail!(
+                                    "[Content_Types].xml: Override PartName {part:?} missing from package"
+                                );
+                            }
+                            overrides.insert(key.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for &entry_path in &paths {
+                if entry_path == "[Content_Types].xml" || entry_path.ends_with(".rels") {
+                    continue;
+                }
+                if entry_path.ends_with(".xml") {
+                    if !overrides.contains(entry_path) {
+                        anyhow::bail!(
+                            "[Content_Types].xml: XML part {entry_path:?} missing Override entry"
+                        );
+                    }
+                } else if let Some(ext) = Path::new(entry_path).extension().and_then(|e| e.to_str())
+                    && !defaults.contains(&ext.to_ascii_lowercase())
                 {
                     anyhow::bail!(
-                        "[Content_Types].xml: Override PartName {part:?} missing from package"
+                        "[Content_Types].xml: media extension {ext:?} for {entry_path:?} missing Default entry"
                     );
                 }
             }
+            continue;
         }
 
+        if path == "ppt/presentation.xml" {
+            let mut has_default_text_style = false;
+            let mut seen_sld_ids = HashSet::new();
+            for node in doc.descendants().filter(|n| n.is_element()) {
+                match node.tag_name().name() {
+                    "defaultTextStyle" => has_default_text_style = true,
+                    "notesMasterIdLst" => has_notes_master_id_lst = true,
+                    "sldId" => {
+                        let raw = node
+                            .attribute("id")
+                            .ok_or_else(|| anyhow::anyhow!("{path}: sldId missing id"))?;
+                        let id: u32 = raw
+                            .parse()
+                            .with_context(|| format!("{path}: invalid sldId {raw:?}"))?;
+                        if id < 256 || !seen_sld_ids.insert(id) {
+                            anyhow::bail!("{path}: invalid or duplicate sldId {id}");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !has_default_text_style {
+                anyhow::bail!("{path}: missing required <p:defaultTextStyle>");
+            }
+        }
+
+        let is_slide = path.starts_with("ppt/slides/slide") && path.ends_with(".xml");
         let mut seen_shape_ids = HashSet::new();
         for node in doc.descendants().filter(|n| n.is_element()) {
             match node.tag_name().name() {
                 "cNvPr" => {
-                    if let Some(id) = node.attribute("id")
-                        && !seen_shape_ids.insert(id)
-                    {
-                        anyhow::bail!("{path}: duplicate cNvPr id {id:?}");
+                    if let Some(raw) = node.attribute("id") {
+                        let id: u32 = raw
+                            .parse()
+                            .with_context(|| format!("{path}: non-numeric cNvPr id {raw:?}"))?;
+                        if id == 0 {
+                            anyhow::bail!("{path}: cNvPr id must be >= 1");
+                        }
+                        if !seen_shape_ids.insert(id) {
+                            anyhow::bail!("{path}: duplicate cNvPr id {id}");
+                        }
                     }
                 }
                 "srgbClr" => {
@@ -516,10 +588,103 @@ fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
                         anyhow::bail!("{path}: invalid srgbClr val {val:?}");
                     }
                 }
+                "ext" => {
+                    for attr in ["cx", "cy"] {
+                        if let Some(raw) = node.attribute(attr) {
+                            let val: i64 = raw
+                                .parse()
+                                .with_context(|| format!("{path}: invalid a:ext {attr}={raw:?}"))?;
+                            if val < 0 {
+                                anyhow::bail!("{path}: negative a:ext {attr}={val}");
+                            }
+                        }
+                    }
+                }
+                "sp" if is_slide => {
+                    let tx_body = node
+                        .children()
+                        .find(|c| c.is_element() && c.tag_name().name() == "txBody")
+                        .ok_or_else(|| anyhow::anyhow!("{path}: <p:sp> missing <p:txBody>"))?;
+                    let has_body_pr = tx_body
+                        .children()
+                        .any(|c| c.is_element() && c.tag_name().name() == "bodyPr");
+                    let has_lst_style = tx_body
+                        .children()
+                        .any(|c| c.is_element() && c.tag_name().name() == "lstStyle");
+                    let has_p = tx_body
+                        .children()
+                        .any(|c| c.is_element() && c.tag_name().name() == "p");
+                    if !(has_body_pr && has_lst_style && has_p) {
+                        anyhow::bail!(
+                            "{path}: <p:txBody> must contain <a:bodyPr>, <a:lstStyle>, and <a:p>"
+                        );
+                    }
+                }
                 _ => {}
             }
         }
     }
+
+    // Notes domain integrity check
+    let mut notes_slides: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|p| p.starts_with("ppt/notesSlides/notesSlide") && p.ends_with(".xml"))
+        .collect();
+    notes_slides.sort_unstable();
+
+    if !notes_slides.is_empty() {
+        if !paths.contains("ppt/notesMasters/notesMaster1.xml") {
+            anyhow::bail!("notesSlides present but ppt/notesMasters/notesMaster1.xml is missing");
+        }
+        if !has_notes_master_id_lst {
+            anyhow::bail!("notesSlides present but ppt/presentation.xml missing notesMasterIdLst");
+        }
+        let slide_master_theme = rels_targets
+            .get("ppt/slideMasters/_rels/slideMaster1.xml.rels")
+            .and_then(|list| list.iter().find(|t| t.starts_with("ppt/theme/")));
+        let notes_master_theme = rels_targets
+            .get("ppt/notesMasters/_rels/notesMaster1.xml.rels")
+            .and_then(|list| list.iter().find(|t| t.starts_with("ppt/theme/")));
+        if notes_master_theme.is_none() {
+            anyhow::bail!("notesMaster1.xml.rels missing theme relationship");
+        }
+        if slide_master_theme.is_some() && slide_master_theme == notes_master_theme {
+            anyhow::bail!(
+                "notesMaster1 must reference its own theme part instead of sharing {:?}",
+                notes_master_theme
+            );
+        }
+        for notes_path in notes_slides {
+            let num = notes_path
+                .trim_start_matches("ppt/notesSlides/notesSlide")
+                .trim_end_matches(".xml");
+            let notes_rels_path = format!("ppt/notesSlides/_rels/notesSlide{num}.xml.rels");
+            let slide_path = format!("ppt/slides/slide{num}.xml");
+            let slide_rels_path = format!("ppt/slides/_rels/slide{num}.xml.rels");
+            let notes_targets = rels_targets
+                .get(notes_rels_path.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing {notes_rels_path}"))?;
+            if !notes_targets
+                .iter()
+                .any(|t| t == "ppt/notesMasters/notesMaster1.xml")
+            {
+                anyhow::bail!("{notes_rels_path}: missing notesMaster1 relationship");
+            }
+            if !notes_targets.iter().any(|t| t == &slide_path) {
+                anyhow::bail!("{notes_rels_path}: missing back-link to {slide_path}");
+            }
+            let slide_targets = rels_targets
+                .get(slide_rels_path.as_str())
+                .ok_or_else(|| anyhow::anyhow!("missing {slide_rels_path}"))?;
+            if !slide_targets.iter().any(|t| t == notes_path) {
+                anyhow::bail!("{slide_rels_path}: missing forward link to {notes_path}");
+            }
+        }
+    } else if paths.contains("ppt/notesMasters/notesMaster1.xml") || has_notes_master_id_lst {
+        anyhow::bail!("orphan notesMaster present without any notesSlides");
+    }
+
     Ok(())
 }
 
@@ -677,6 +842,10 @@ fn content_types_xml(
 
     if !notes_indices.is_empty() {
         overrides.push((
+            "/ppt/theme/theme2.xml".to_string(),
+            "application/vnd.openxmlformats-officedocument.theme+xml",
+        ));
+        overrides.push((
             "/ppt/notesMasters/notesMaster1.xml".to_string(),
             "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml",
         ));
@@ -773,7 +942,7 @@ fn slide_layout_rels_xml() -> Result<Vec<u8>> {
 }
 
 fn notes_master_rels_xml() -> Result<Vec<u8>> {
-    write_relationships(&[("rId1", REL_THEME, "../theme/theme1.xml")])
+    write_relationships(&[("rId1", REL_THEME, "../theme/theme2.xml")])
 }
 
 fn slide_rels_xml(
@@ -886,8 +1055,16 @@ fn presentation_xml(slide_count: usize, has_notes: bool) -> Result<Vec<u8>> {
 
     std::io::Write::write_all(
         writer.get_mut(),
-        br#"<p:defaultTextStyle><a:defPPr><a:defRPr lang="ja-JP"/></a:defPPr><a:lvl1pPr marL="0" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr kumimoji="1" sz="1800" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></p:defaultTextStyle>"#,
+        b"<p:defaultTextStyle><a:defPPr><a:defRPr lang=\"ja-JP\"/></a:defPPr>",
     )?;
+    for lvl in 1..=9usize {
+        let mar_l = (lvl - 1) * 457_200;
+        let level_xml = format!(
+            r#"<a:lvl{lvl}pPr marL="{mar_l}" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr kumimoji="1" sz="1800" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl{lvl}pPr>"#
+        );
+        std::io::Write::write_all(writer.get_mut(), level_xml.as_bytes())?;
+    }
+    std::io::Write::write_all(writer.get_mut(), b"</p:defaultTextStyle>")?;
 
     writer.write_event(Event::End(BytesEnd::new("p:presentation")))?;
     Ok(writer.into_inner().into_inner())
@@ -1031,12 +1208,12 @@ fn app_props_xml(slide_count: usize, notes_count: usize) -> String {
 
 fn pres_props_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:presentationPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#.to_string()
+<p:presentationPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:extLst><p:ext uri="{E76CE94A-603C-4142-B9EB-6D1370010A27}"><p14:discardImageEditData xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" val="0"/></p:ext><p:ext uri="{D31A062A-798A-4329-ABDD-BBA856620510}"><p14:defaultImageDpi xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" val="220"/></p:ext><p:ext uri="{FD5EFAAD-0ECE-453E-9831-46B23BE46B34}"><p15:chartTrackingRefBased xmlns:p15="http://schemas.microsoft.com/office/powerpoint/2012/main" val="0"/></p:ext></p:extLst></p:presentationPr>"#.to_string()
 }
 
 fn view_props_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:viewPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:normalViewPr><p:restoredLeft sz="15620"/><p:restoredTop sz="94660"/></p:normalViewPr><p:slideViewPr><p:cSldViewPr><p:cViewPr varScale="1"><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr></p:cSldViewPr></p:slideViewPr></p:viewPr>"#.to_string()
+<p:viewPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:normalViewPr><p:restoredLeft sz="15620"/><p:restoredTop sz="94660"/></p:normalViewPr><p:slideViewPr><p:cSldViewPr><p:cViewPr varScale="1"><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr><p:guideLst/></p:cSldViewPr></p:slideViewPr><p:notesTextViewPr><p:cViewPr><p:scale><a:sx n="1" d="1"/><a:sy n="1" d="1"/></p:scale><p:origin x="0" y="0"/></p:cViewPr></p:notesTextViewPr><p:gridSpacing cx="72008" cy="72008"/></p:viewPr>"#.to_string()
 }
 
 fn table_styles_xml() -> String {
@@ -1224,7 +1401,7 @@ mod tests {
             ),
             (
                 "ppt/presentation.xml".to_string(),
-                br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#.to_vec(),
+                br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:defaultTextStyle/></p:presentation>"#.to_vec(),
             ),
         ];
         verify_pptx_package(&base).expect("valid package passes");
@@ -1237,11 +1414,34 @@ mod tests {
         assert!(verify_pptx_package(&dangling).is_err());
 
         let mut dup_id = base.clone();
-        dup_id[2].1 = br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cNvPr id="1" name="a"/><p:cNvPr id="1" name="b"/></p:sld>"#.to_vec();
+        dup_id[2].1 = br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:defaultTextStyle/><p:cNvPr id="1" name="a"/><p:cNvPr id="1" name="b"/></p:presentation>"#.to_vec();
         assert!(verify_pptx_package(&dup_id).is_err());
 
-        let mut bad_color = base;
-        bad_color[2].1 = br##"<a:srgbClr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" val="#FF0000"/>"##.to_vec();
+        let mut bad_color = base.clone();
+        bad_color[2].1 = br##"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:defaultTextStyle/><a:srgbClr val="#FF0000"/></p:presentation>"##.to_vec();
         assert!(verify_pptx_package(&bad_color).is_err());
+
+        // Missing reverse Override in [Content_Types].xml
+        let mut missing_override = base.clone();
+        missing_override.push((
+            "ppt/slides/slide1.xml".to_string(),
+            br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#
+                .to_vec(),
+        ));
+        assert!(verify_pptx_package(&missing_override).is_err());
+
+        // Slide <p:sp> missing <p:txBody>
+        let mut missing_txbody = base.clone();
+        missing_txbody[0].1 = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/xml"/></Types>"#.to_vec();
+        missing_txbody.push((
+            "ppt/slides/slide1.xml".to_string(),
+            br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sp/></p:sld>"#.to_vec(),
+        ));
+        assert!(verify_pptx_package(&missing_txbody).is_err());
+
+        // Negative a:ext
+        let mut neg_ext = base;
+        neg_ext[2].1 = br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:defaultTextStyle/><a:ext cx="-1" cy="10"/></p:presentation>"#.to_vec();
+        assert!(verify_pptx_package(&neg_ext).is_err());
     }
 }
