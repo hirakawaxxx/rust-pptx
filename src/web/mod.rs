@@ -13,7 +13,10 @@ use serde_json::json;
 
 use crate::mcp::AppState;
 use crate::pptx::{export_project_to_bytes, export_project_to_file};
-use crate::store::{ExportRecord, PageRhythm, Project, Slide, SlideRevision, UpsertSlideInput};
+use crate::store::{
+    ExportRecord, LayoutPageType, PageRhythm, Project, Slide, SlideRevision, UpsertSlideInput,
+    extract_layout_slots,
+};
 use crate::svg::{ValidationError, render_svg_to_png_with_fontdb, validate_svg};
 
 #[derive(Debug, Serialize)]
@@ -64,6 +67,12 @@ pub struct ExportPathPayload {
     pub output_path: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DesignAssetsQuery {
+    pub kit_id: Option<String>,
+    pub page_type: Option<LayoutPageType>,
+}
+
 /// Builds the local Web UI + REST API router sharing `AppState` with the MCP server.
 pub fn web_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -87,6 +96,11 @@ pub fn web_router(state: Arc<AppState>) -> Router {
             post(export_pptx_to_path),
         )
         .route("/api/projects/{project_id}/export.pptx", get(download_pptx))
+        .route("/api/design-assets", get(list_design_assets_api))
+        .route(
+            "/api/design-assets/{kind}/{id}",
+            get(get_design_asset_detail_api),
+        )
         .layer(middleware::from_fn(guard_local_request))
         .with_state(state)
 }
@@ -241,6 +255,7 @@ async fn upsert_slide(
         page_index,
         title: payload.title,
         page_rhythm: payload.page_rhythm,
+        layout_id: None,
         svg_content: payload.svg_content,
         speaker_notes: payload.speaker_notes,
         validation_status,
@@ -415,6 +430,97 @@ fn sanitize_filename(raw: &str) -> String {
     }
 }
 
+async fn list_design_assets_api(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<DesignAssetsQuery>,
+) -> Response {
+    let Ok(store) = state.store.lock() else {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
+    };
+    let kits = match store.list_kits() {
+        Ok(v) => v,
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    let brands = match store.list_brands(query.kit_id.as_deref()) {
+        Ok(v) => v,
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    let layouts = match store.list_layouts(query.kit_id.as_deref(), query.page_type) {
+        Ok(v) => v,
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    Json(json!({
+        "kits": kits,
+        "brands": brands,
+        "layouts": layouts,
+    }))
+    .into_response()
+}
+
+async fn get_design_asset_detail_api(
+    State(state): State<Arc<AppState>>,
+    AxumPath((kind, id)): AxumPath<(String, String)>,
+) -> Response {
+    let Ok(store) = state.store.lock() else {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
+    };
+    match kind.as_str() {
+        "kit" => match store.get_kit(&id) {
+            Ok(Some(kit)) => {
+                let brands = store.list_brands(Some(&kit.id)).unwrap_or_default();
+                let layouts = store.list_layouts(Some(&kit.id), None).unwrap_or_default();
+                Json(json!({
+                    "kind": "kit",
+                    "kit": kit,
+                    "brands": brands,
+                    "layouts": layouts,
+                }))
+                .into_response()
+            }
+            Ok(None) => api_error(StatusCode::NOT_FOUND, format!("kit not found: {id}")),
+            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        },
+        "brand" => match store.get_brand(&id) {
+            Ok(Some(brand)) => {
+                let kit = brand
+                    .kit_id
+                    .as_deref()
+                    .and_then(|kid| store.get_kit(kid).ok().flatten());
+                Json(json!({
+                    "kind": "brand",
+                    "brand": brand,
+                    "kit": kit,
+                }))
+                .into_response()
+            }
+            Ok(None) => api_error(StatusCode::NOT_FOUND, format!("brand not found: {id}")),
+            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        },
+        "layout" => match store.get_layout(&id) {
+            Ok(Some(layout)) => {
+                let kit = layout
+                    .kit_id
+                    .as_deref()
+                    .and_then(|kid| store.get_kit(kid).ok().flatten());
+                let slots = extract_layout_slots(&layout.svg_content);
+                Json(json!({
+                    "kind": "layout",
+                    "layout": layout,
+                    "kit": kit,
+                    "slots": slots,
+                }))
+                .into_response()
+            }
+            Ok(None) => api_error(StatusCode::NOT_FOUND, format!("layout not found: {id}")),
+            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        },
+        other => api_error(
+            StatusCode::BAD_REQUEST,
+            format!("invalid design asset kind: {other} (expected kit, brand, or layout)"),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -436,6 +542,7 @@ mod tests {
                     project_dir: None,
                     canvas_format: "16:9".to_string(),
                     design_spec: Some("# Spec".to_string()),
+                    brand_id: None,
                 })
                 .expect("create project");
             store
@@ -444,6 +551,7 @@ mod tests {
                     page_index: 1,
                     title: Some("Cover".to_string()),
                     page_rhythm: Some(PageRhythm::Anchor),
+                    layout_id: None,
                     svg_content: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#0B0A09"/></svg>"##.to_string(),
                     speaker_notes: Some("Initial notes".to_string()),
                     validation_status: ValidationStatus::Valid,
@@ -727,5 +835,54 @@ mod tests {
             .await
             .expect("download image blocked");
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn rest_api_serves_design_assets_list_and_detail() {
+        let (app, _) = seeded_app();
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/design-assets")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("list assets");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.expect("body").to_bytes();
+        let listed: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert!(!listed["kits"].as_array().unwrap().is_empty());
+        assert_eq!(listed["brands"].as_array().unwrap().len(), 3);
+        assert_eq!(listed["layouts"].as_array().unwrap().len(), 11);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/design-assets/layout/builtin:cover-editorial")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("get layout detail");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.expect("body").to_bytes();
+        let detail: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(detail["kind"], "layout");
+        assert!(!detail["slots"].as_array().unwrap().is_empty());
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/design-assets/brand/builtin:editorial-light")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("get brand detail");
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }

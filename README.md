@@ -15,9 +15,10 @@ SVG ベースのスライド設計からネイティブ DrawingML の PowerPoint
 - **SVG コントラクト検証 & 品質リント**: 必須属性・禁止要素の fail-closed 検証と、視認性・レイアウトに関する非ブロッキング警告
 - **OOXML ポストフライト検証**: `.pptx` 書き出し前に XML 整形式・`.rels` 参照整合性・`[Content_Types].xml`・`cNvPr` ID 重複・`srgbClr` 値を自動検証
 - **SQLite 永続化 & リビジョン管理**: プロジェクト・スライド・エクスポート履歴を `~/.rust-pptx/store.db`（`--db` / `RUST_PPTX_DB` で変更可）に保存し、履歴確認やロールバックに対応
-- **内蔵 Web UI**: プロジェクト・スライド一覧、PNG プレビュー、`.pptx` ダウンロードをローカルブラウザで提供
+- **内蔵 Web UI**: プロジェクト・スライド一覧、PNG プレビュー、`.pptx` ダウンロード、および Design Kits / Brands / Layouts の一覧・詳細ビューをローカルブラウザで提供
+- **Design Kit / Brand / Layout システム**: 内蔵 Brand 3 種＋無彩色ワイヤーフレーム Layout 11 種（`data-pptx-bounds` 付き）に加え、手元の参考資料や既存 `.pptx` から Brand / Layout を抽出・保存して再利用可能
 - **MCP サーバー（stdio / Streamable HTTP）**:
-  - ツール: `ping`, `create_project`, `list_projects`, `upsert_slide`, `get_slide`, `preview_slide`, `export_pptx`
+  - ツール: `ping`, `create_project`, `list_projects`, `upsert_slide`, `get_slide`, `preview_slide`, `export_pptx`, `list_design_assets`, `get_design_asset`, `save_design_asset`, `import_pptx_kit`
   - リソース・プロンプト・**Skills over MCP**（`skills/list`, `skills/get`）に対応し、エージェントへスライド作成ワークフローやテンプレートを配布可能
 
 ## インストール

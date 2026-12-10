@@ -18,6 +18,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "002_add_page_rhythm",
         sql: include_str!("migrations/002_add_page_rhythm.sql"),
     },
+    Migration {
+        version: 3,
+        name: "003_add_design_kits",
+        sql: include_str!("migrations/003_add_design_kits.sql"),
+    },
 ];
 
 /// Returns the latest schema version defined in this binary.

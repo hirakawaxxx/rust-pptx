@@ -1,10 +1,14 @@
 pub mod crud;
+pub mod design_assets;
 pub mod migrations;
 pub mod models;
 
+pub use design_assets::extract_layout_slots;
 pub use models::{
-    CreateProjectInput, ExportRecord, PageRhythm, Project, ProjectSummary, RecordExportInput,
-    Slide, SlideRevision, SlideWithRevision, UpsertSlideInput, ValidationStatus,
+    Brand, BrandColors, BrandSpacing, BrandTokens, BrandTypography, CreateProjectInput,
+    ExportRecord, Kit, KitSourceKind, Layout, LayoutPageType, LayoutSlot, PageRhythm, Project,
+    ProjectSummary, RecordExportInput, SaveBrandInput, SaveKitInput, SaveLayoutInput, Slide,
+    SlideRevision, SlideWithRevision, UpsertSlideInput, ValidationStatus,
 };
 
 use std::path::{Path, PathBuf};
@@ -120,10 +124,18 @@ mod tests {
         let store = Store::open_in_memory().expect("open in-memory store");
         let tables = list_tables(store.connection());
 
-        let expected: BTreeSet<String> = ["projects", "slides", "slide_revisions", "exports"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let expected: BTreeSet<String> = [
+            "projects",
+            "slides",
+            "slide_revisions",
+            "exports",
+            "kits",
+            "brands",
+            "layouts",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         assert_eq!(tables, expected);
 
         assert_eq!(
@@ -173,7 +185,7 @@ mod tests {
                 migrations::current_version(store.connection()).expect("user_version"),
                 migrations::latest_version()
             );
-            assert_eq!(list_tables(store.connection()).len(), 4);
+            assert_eq!(list_tables(store.connection()).len(), 7);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

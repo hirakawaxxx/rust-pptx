@@ -12,10 +12,15 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 - 必ず **MCP ツールのみ**（`create_project` → `upsert_slide` → `preview_slide` → `export_pptx`）で完結させること。
 - ローカルファイル書き出しや CLI（`rust-pptx build -i`）へ迂回しないこと（SQLite に保存されず Web UI に表示されなくなるため）。
 
-## 1. 構成設計（Strategist）
+## 1. 構成設計（Strategist）と Design Kit / Brand / Layout
 
-1. `create_project` でプロジェクトを作成し、目的・対象読者・ページ構成・配色・各ページのレイアウト種別を `design_spec` に記録する。
-2. 必要に応じて `skill://rust-pptx-deck/references/svg-contract.md` を確認する。
+1. まず `list_design_assets` で利用可能な **Brand**（色・書体・余白・トーン）と **Layout**（無彩色骨格 SVG）を確認する。
+   - 内蔵 Brand（`builtin:editorial-light` / `builtin:corporate-clean` / `builtin:technical-dark`）や内蔵 Layout（`builtin:cover-editorial`, `builtin:content-kpi-hero` など 11 種）を使うと AI Slop を防げる。
+   - ユーザーから手元の `.pptx` を渡されたら `import_pptx_kit`、参考画像やブランドガイドを渡されたら `save_design_asset` で `kit` / `brand` / `layout` として登録して再利用できる。
+   - テンプレなしの完全自由生成も引き続き可能（`brand_id` / `layout_id` は任意）。
+2. `create_project` でプロジェクトを作成する（Brand を使う場合は `brand_id` を指定し、プロジェクト固有の補足・構成を `design_spec` に記録する）。
+3. Brand や Layout の中身は `get_design_asset` で取得し、**機械的な穴埋めではなく、Brand トークンと Layout 骨格（`data-pptx-bounds`）を参考に SVG 全体を柔軟に生成**する。
+4. 必要に応じて `skill://rust-pptx-deck/references/svg-contract.md` を確認する。
 
 ## 2. 自由記述によるビジュアル設計（Executor）
 
