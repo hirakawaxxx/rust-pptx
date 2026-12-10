@@ -1241,6 +1241,7 @@ impl<'b> SlideBuilder<'_, 'b> {
 
         self.writer
             .write_event(Event::End(BytesEnd::new("p:spPr")))?;
+        self.write_empty_tx_body()?;
         self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
         Ok(())
     }
@@ -1354,7 +1355,27 @@ impl<'b> SlideBuilder<'_, 'b> {
 
         self.writer
             .write_event(Event::End(BytesEnd::new("p:spPr")))?;
+        self.write_empty_tx_body()?;
         self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
+        Ok(())
+    }
+
+    fn write_empty_tx_body(&mut self) -> Result<()> {
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:txBody")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:bodyPr")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("a:lstStyle")))?;
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:p")))?;
+        let mut end_rpr = BytesStart::new("a:endParaRPr");
+        end_rpr.push_attribute(("lang", "ja-JP"));
+        end_rpr.push_attribute(("altLang", "en-US"));
+        self.writer.write_event(Event::Empty(end_rpr))?;
+        self.writer.write_event(Event::End(BytesEnd::new("a:p")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:txBody")))?;
         Ok(())
     }
 

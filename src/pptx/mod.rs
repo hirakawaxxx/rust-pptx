@@ -884,6 +884,11 @@ fn presentation_xml(slide_count: usize, has_notes: bool) -> Result<Vec<u8>> {
     notes_sz.push_attribute(("cy", notes_cy.as_str()));
     writer.write_event(Event::Empty(notes_sz))?;
 
+    std::io::Write::write_all(
+        writer.get_mut(),
+        br#"<p:defaultTextStyle><a:defPPr><a:defRPr lang="ja-JP"/></a:defPPr><a:lvl1pPr marL="0" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr kumimoji="1" sz="1800" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></p:defaultTextStyle>"#,
+    )?;
+
     writer.write_event(Event::End(BytesEnd::new("p:presentation")))?;
     Ok(writer.into_inner().into_inner())
 }
