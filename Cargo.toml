@@ -2,6 +2,8 @@
 name = "rust-pptx"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/hirakawaxxx/rust-pptx"
 description = "Static single-binary CLI and Streamable HTTP MCP server for ppt-master compatible SVG-to-PPTX generation"
 
 [dependencies]

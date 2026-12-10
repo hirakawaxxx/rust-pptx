@@ -1,5 +1,9 @@
 # rust-pptx
 
+[![CI](https://github.com/hirakawaxxx/rust-pptx/actions/workflows/ci.yml/badge.svg)](https://github.com/hirakawaxxx/rust-pptx/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hirakawaxxx/rust-pptx)](https://github.com/hirakawaxxx/rust-pptx/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
+
 SVG ベースのスライド設計からネイティブ DrawingML の PowerPoint（`.pptx`）を生成する、静的シングルバイナリの CLI / MCP サーバーです。  
 [ppt-master](https://github.com/hugohe3/ppt-master) のワークフロー・品質チェック思想をベースに、外部ランタイム不要の単一バイナリとして再構築しています。
 
