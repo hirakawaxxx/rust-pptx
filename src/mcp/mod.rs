@@ -193,6 +193,9 @@ pub struct ExportPptxParams {
     /// When true, replaces `<g data-pptx-replace-with="chart">` markers with editable native PowerPoint charts.
     #[serde(default)]
     pub native_charts: bool,
+    /// Optional existing `.pptx` template/deck path to append project slides onto (roundtrip mode).
+    #[serde(default)]
+    pub base_pptx_path: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -437,11 +440,12 @@ impl RustPptxServer {
         let state = Arc::clone(&self.state);
         let record: ExportRecord = tokio::task::spawn_blocking(move || {
             let store = lock_store(&state)?;
-            crate::pptx::export_project_to_file_with_options(
+            crate::pptx::export_project_to_file_with_roundtrip(
                 &store,
                 &params.project_id,
                 &params.output_path,
                 params.native_charts,
+                params.base_pptx_path.as_deref(),
             )
             .map_err(|e| McpError::invalid_params(format!("PPTX export failed: {e}"), None))
         })

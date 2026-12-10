@@ -53,3 +53,7 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
   <rect x="80" y="180" width="540" height="360" fill="#F8FAFC" rx="8"/>
 </g>
 ```
+
+## 既存 PPTX ラウンドトリップ
+
+既存の PowerPoint テンプレートや資料のマスター・テーマ・他スライドを保持したままスライドを追加したい場合は、`export_pptx` に `base_pptx_path` を指定する（CLI では `rust-pptx build --base template.pptx --replace 2=slide2.svg -i append.svg -o out.pptx` で差し替え・追加が可能）。

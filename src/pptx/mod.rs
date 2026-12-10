@@ -1,5 +1,6 @@
 pub mod chart;
 pub mod drawingml;
+pub mod roundtrip;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -20,6 +21,7 @@ pub use drawingml::{
     ConvertedSlide, EmbeddedImage, ExternalHyperlink, svg_to_slide, svg_to_slide_with_base,
     svg_to_slide_with_options, svg_to_slide_xml,
 };
+pub use roundtrip::{RoundtripOptions, roundtrip_pptx_bytes, roundtrip_pptx_file};
 
 /// Standard 16:9 slide width in EMU (1280px * 9525 EMU/px).
 pub const SLIDE_WIDTH_16_9_EMU: u64 = 12_192_000;
@@ -289,12 +291,13 @@ pub fn export_project_to_file(
     export_project_to_file_with_options(store, project_id, raw_output_path, false)
 }
 
-/// Shared export helper with optional native PowerPoint charts.
-pub fn export_project_to_file_with_options(
+/// Shared export helper with optional native PowerPoint charts and optional base PPTX roundtrip.
+pub fn export_project_to_file_with_roundtrip(
     store: &Store,
     project_id: &str,
     raw_output_path: &str,
     native_charts: bool,
+    raw_base_pptx: Option<&str>,
 ) -> Result<ExportRecord> {
     let project = store
         .get_project(project_id)?
@@ -311,8 +314,23 @@ pub fn export_project_to_file_with_options(
         })
         .collect();
     let base_dir = project.project_dir.as_deref().map(Path::new);
-    let bytes = build_pptx_from_svgs_with_options(&inputs, base_dir, native_charts)?;
-    write_bytes_to_file(&safe_path, &bytes)?;
+
+    if let Some(raw_base) = raw_base_pptx.filter(|s| !s.trim().is_empty()) {
+        let safe_base = validate_export_output_path(raw_base, project.project_dir.as_deref())?;
+        roundtrip_pptx_file(
+            &safe_base,
+            &safe_path,
+            &RoundtripOptions {
+                replacements: Vec::new(),
+                appends: inputs,
+                allowed_base_dir: base_dir.map(Path::to_path_buf),
+                native_charts,
+            },
+        )?;
+    } else {
+        let bytes = build_pptx_from_svgs_with_options(&inputs, base_dir, native_charts)?;
+        write_bytes_to_file(&safe_path, &bytes)?;
+    }
 
     let export_dir = safe_path
         .parent()
@@ -327,6 +345,16 @@ pub fn export_project_to_file_with_options(
     })?;
 
     Ok(record)
+}
+
+/// Shared export helper with optional native PowerPoint charts.
+pub fn export_project_to_file_with_options(
+    store: &Store,
+    project_id: &str,
+    raw_output_path: &str,
+    native_charts: bool,
+) -> Result<ExportRecord> {
+    export_project_to_file_with_roundtrip(store, project_id, raw_output_path, native_charts, None)
 }
 
 fn build_revision_snapshot_json(slides: &[SlideWithRevision]) -> String {

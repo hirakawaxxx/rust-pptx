@@ -90,6 +90,9 @@ rust-pptx preview -i slide1.svg -o preview.png [--scale 1.0]
 rust-pptx build -o deck.pptx -i slide1.svg -i slide2.svg [--native-charts]
 rust-pptx build -o deck.pptx --project <project_id> [--native-charts]
 
+# 既存 PPTX テンプレートを維持したままスライドを差し替え・追加（ラウンドトリップ）
+rust-pptx build -o out.pptx --base template.pptx --replace 2=slide2.svg -i append.svg [--native-charts]
+
 # 保存済みプロジェクト・履歴の確認
 rust-pptx project list
 rust-pptx project show <project_id>

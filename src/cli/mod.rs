@@ -5,8 +5,8 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use crate::pptx::{
-    SlideInput, export_project_to_file_with_options, write_minimal_pptx_file,
-    write_pptx_from_svgs_with_options,
+    RoundtripOptions, SlideInput, export_project_to_file_with_roundtrip, roundtrip_pptx_file,
+    write_minimal_pptx_file, write_pptx_from_svgs_with_options,
 };
 use crate::store::Store;
 use crate::svg::{RenderOptions, render_svg_to_png, validate_svg};
@@ -65,6 +65,12 @@ pub enum Command {
         /// Replace `<g data-pptx-replace-with="chart">` markers with editable native PowerPoint charts
         #[arg(long)]
         native_charts: bool,
+        /// Existing PPTX file to use as a roundtrip base (preserves masters, themes, and untouched slides)
+        #[arg(long)]
+        base: Option<PathBuf>,
+        /// Replace 1-based page(s) in `--base` with SVG file(s), formatted as `<page>=<path.svg>`
+        #[arg(long, requires = "base")]
+        replace: Vec<String>,
     },
     /// Validate one or more SVG files against the ppt-master contract
     Check {
@@ -134,12 +140,16 @@ pub async fn run(cli: Cli) -> Result<()> {
             input,
             project,
             native_charts,
+            base,
+            replace,
         } => run_build(
             db_override,
             &output,
             &input,
             project.as_deref(),
             native_charts,
+            base.as_deref(),
+            &replace,
         ),
         Command::Check { files, json } => run_check(&files, json),
         Command::Preview {
@@ -256,18 +266,72 @@ fn run_build(
     input: &[PathBuf],
     project_id: Option<&str>,
     native_charts: bool,
+    base: Option<&Path>,
+    replace: &[String],
 ) -> Result<()> {
     if let Some(project_id) = project_id {
+        if !replace.is_empty() {
+            bail!("--replace cannot be combined with --project");
+        }
         let store = Store::open_or_default(db_override)?;
-        let record = export_project_to_file_with_options(
+        let base_str = base.map(|p| p.display().to_string());
+        let record = export_project_to_file_with_roundtrip(
             &store,
             project_id,
             &output.display().to_string(),
             native_charts,
+            base_str.as_deref(),
         )?;
         println!(
             "Exported {} slide(s) from project {} to {}",
             record.slide_count, project_id, record.output_path
+        );
+        return Ok(());
+    }
+
+    if let Some(base_path) = base {
+        let mut replacements = Vec::with_capacity(replace.len());
+        for spec in replace {
+            let (page_str, path_str) = spec.split_once('=').ok_or_else(|| {
+                anyhow!("invalid --replace value {spec:?}; expected <page>=<svg>")
+            })?;
+            let page: usize = page_str
+                .trim()
+                .parse()
+                .with_context(|| format!("invalid page index in --replace {spec:?}"))?;
+            let svg = read_and_validate_svg(Path::new(path_str.trim()))?;
+            replacements.push((
+                page,
+                SlideInput {
+                    svg,
+                    speaker_notes: None,
+                },
+            ));
+        }
+        let mut appends = Vec::with_capacity(input.len());
+        for svg_path in input {
+            let svg = read_and_validate_svg(svg_path)?;
+            appends.push(SlideInput {
+                svg,
+                speaker_notes: None,
+            });
+        }
+        roundtrip_pptx_file(
+            base_path,
+            output,
+            &RoundtripOptions {
+                replacements,
+                appends,
+                allowed_base_dir: None,
+                native_charts,
+            },
+        )?;
+        println!(
+            "Roundtripped {} -> {} ({} replaced, {} appended)",
+            base_path.display(),
+            output.display(),
+            replace.len(),
+            input.len()
         );
         return Ok(());
     }
@@ -280,16 +344,7 @@ fn run_build(
 
     let mut slides = Vec::with_capacity(input.len());
     for svg_path in input {
-        let svg = std::fs::read_to_string(svg_path)
-            .with_context(|| format!("failed to read SVG file: {}", svg_path.display()))?;
-        let report = validate_svg(&svg);
-        if !report.valid {
-            bail!(
-                "SVG validation failed for {}: {:?}",
-                svg_path.display(),
-                report.errors
-            );
-        }
+        let svg = read_and_validate_svg(svg_path)?;
         slides.push(SlideInput {
             svg,
             speaker_notes: None,
@@ -303,6 +358,20 @@ fn run_build(
         output.display()
     );
     Ok(())
+}
+
+fn read_and_validate_svg(svg_path: &Path) -> Result<String> {
+    let svg = std::fs::read_to_string(svg_path)
+        .with_context(|| format!("failed to read SVG file: {}", svg_path.display()))?;
+    let report = validate_svg(&svg);
+    if !report.valid {
+        bail!(
+            "SVG validation failed for {}: {:?}",
+            svg_path.display(),
+            report.errors
+        );
+    }
+    Ok(svg)
 }
 
 fn run_check(files: &[PathBuf], as_json: bool) -> Result<()> {
