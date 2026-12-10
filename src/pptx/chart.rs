@@ -217,6 +217,7 @@ fn build_chart_xml(spec: &ChartSpec) -> Result<Vec<u8>> {
         }
     }
 
+    write_transparent_sp_pr(&mut writer)?;
     writer.write_event(Event::End(BytesEnd::new("c:plotArea")))?;
 
     writer.write_event(Event::Start(BytesStart::new("c:legend")))?;
@@ -227,6 +228,9 @@ fn build_chart_xml(spec: &ChartSpec) -> Result<Vec<u8>> {
     write_val_attr_el(&mut writer, "c:plotVisOnly", "1")?;
     write_val_attr_el(&mut writer, "c:dispBlanksAs", "gap")?;
     writer.write_event(Event::End(BytesEnd::new("c:chart")))?;
+
+    write_transparent_sp_pr(&mut writer)?;
+    write_chart_tx_pr(&mut writer, "334155")?;
 
     let mut ext_data = BytesStart::new("c:externalData");
     ext_data.push_attribute(("r:id", "rId1"));
@@ -250,7 +254,9 @@ fn write_chart_title(writer: &mut Writer<Cursor<Vec<u8>>>, title: &str) -> Resul
     rpr.push_attribute(("lang", "ja-JP"));
     rpr.push_attribute(("sz", "1400"));
     rpr.push_attribute(("b", "1"));
-    writer.write_event(Event::Empty(rpr))?;
+    writer.write_event(Event::Start(rpr))?;
+    write_solid_fill(writer, "1E293B")?;
+    writer.write_event(Event::End(BytesEnd::new("a:rPr")))?;
     write_text_el(writer, "a:t", title)?;
     writer.write_event(Event::End(BytesEnd::new("a:r")))?;
     writer.write_event(Event::End(BytesEnd::new("a:p")))?;
@@ -369,6 +375,36 @@ fn write_series(
     }
 
     writer.write_event(Event::End(BytesEnd::new("c:ser")))?;
+    Ok(())
+}
+
+fn write_transparent_sp_pr(writer: &mut Writer<Cursor<Vec<u8>>>) -> Result<()> {
+    writer.write_event(Event::Start(BytesStart::new("c:spPr")))?;
+    writer.write_event(Event::Empty(BytesStart::new("a:noFill")))?;
+    writer.write_event(Event::Start(BytesStart::new("a:ln")))?;
+    writer.write_event(Event::Empty(BytesStart::new("a:noFill")))?;
+    writer.write_event(Event::End(BytesEnd::new("a:ln")))?;
+    writer.write_event(Event::End(BytesEnd::new("c:spPr")))?;
+    Ok(())
+}
+
+fn write_chart_tx_pr(writer: &mut Writer<Cursor<Vec<u8>>>, hex: &str) -> Result<()> {
+    writer.write_event(Event::Start(BytesStart::new("c:txPr")))?;
+    writer.write_event(Event::Empty(BytesStart::new("a:bodyPr")))?;
+    writer.write_event(Event::Empty(BytesStart::new("a:lstStyle")))?;
+    writer.write_event(Event::Start(BytesStart::new("a:p")))?;
+    writer.write_event(Event::Start(BytesStart::new("a:pPr")))?;
+    let mut def_rpr = BytesStart::new("a:defRPr");
+    def_rpr.push_attribute(("sz", "1000"));
+    writer.write_event(Event::Start(def_rpr))?;
+    write_solid_fill(writer, hex)?;
+    writer.write_event(Event::End(BytesEnd::new("a:defRPr")))?;
+    writer.write_event(Event::End(BytesEnd::new("a:pPr")))?;
+    let mut end_rpr = BytesStart::new("a:endParaRPr");
+    end_rpr.push_attribute(("lang", "ja-JP"));
+    writer.write_event(Event::Empty(end_rpr))?;
+    writer.write_event(Event::End(BytesEnd::new("a:p")))?;
+    writer.write_event(Event::End(BytesEnd::new("c:txPr")))?;
     Ok(())
 }
 
