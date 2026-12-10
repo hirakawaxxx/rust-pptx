@@ -1,6 +1,6 @@
 pub mod drawingml;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{Cursor, Write};
 use std::path::{Component, Path, PathBuf};
@@ -429,6 +429,8 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
         }
     }
 
+    verify_pptx_package(&entries).context("OOXML postflight verification failed")?;
+
     for (path, content) in entries {
         zip.start_file(&path, options)
             .with_context(|| format!("failed to start zip entry {path}"))?;
@@ -439,6 +441,121 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
     zip.finish()
         .context("failed to finalize PPTX zip archive")?;
     Ok(())
+}
+
+/// Validates generated OOXML entries before writing the zip archive:
+/// XML well-formedness, `.rels` target existence, `[Content_Types].xml` overrides,
+/// per-part `cNvPr` ID uniqueness, and 6-digit hex `srgbClr` values.
+fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
+    let paths: HashSet<&str> = entries.iter().map(|(p, _)| p.as_str()).collect();
+    for (path, bytes) in entries {
+        if !(path.ends_with(".xml") || path.ends_with(".rels")) {
+            continue;
+        }
+        let xml = std::str::from_utf8(bytes)
+            .with_context(|| format!("{path}: entry is not valid UTF-8"))?;
+        let doc =
+            roxmltree::Document::parse(xml).with_context(|| format!("{path}: invalid XML"))?;
+
+        if path.ends_with(".rels") {
+            let mut seen_ids = HashSet::new();
+            for node in doc
+                .descendants()
+                .filter(|n| n.tag_name().name() == "Relationship")
+            {
+                if let Some(id) = node.attribute("Id")
+                    && !seen_ids.insert(id)
+                {
+                    anyhow::bail!("{path}: duplicate Relationship Id {id:?}");
+                }
+                if node.attribute("TargetMode") == Some("External") {
+                    continue;
+                }
+                let target = node
+                    .attribute("Target")
+                    .ok_or_else(|| anyhow::anyhow!("{path}: Relationship missing Target"))?;
+                let resolved = resolve_ooxml_rel_target(path, target);
+                if !paths.contains(resolved.as_str()) {
+                    anyhow::bail!(
+                        "{path}: dangling relationship target {target:?} -> {resolved:?}"
+                    );
+                }
+            }
+            continue;
+        }
+
+        if path == "[Content_Types].xml" {
+            for node in doc
+                .descendants()
+                .filter(|n| n.tag_name().name() == "Override")
+            {
+                if let Some(part) = node.attribute("PartName")
+                    && !paths.contains(part.trim_start_matches('/'))
+                {
+                    anyhow::bail!(
+                        "[Content_Types].xml: Override PartName {part:?} missing from package"
+                    );
+                }
+            }
+        }
+
+        let mut seen_shape_ids = HashSet::new();
+        for node in doc.descendants().filter(|n| n.is_element()) {
+            match node.tag_name().name() {
+                "cNvPr" => {
+                    if let Some(id) = node.attribute("id")
+                        && !seen_shape_ids.insert(id)
+                    {
+                        anyhow::bail!("{path}: duplicate cNvPr id {id:?}");
+                    }
+                }
+                "srgbClr" => {
+                    if let Some(val) = node.attribute("val")
+                        && (val.len() != 6 || !val.chars().all(|c| c.is_ascii_hexdigit()))
+                    {
+                        anyhow::bail!("{path}: invalid srgbClr val {val:?}");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_ooxml_rel_target(rels_path: &str, target: &str) -> String {
+    if let Some(stripped) = target.strip_prefix('/') {
+        return stripped.to_string();
+    }
+    let source_part = if rels_path == "_rels/.rels" {
+        ""
+    } else if let Some(prefix) = rels_path.strip_suffix(".rels") {
+        prefix
+            .rsplit_once("/_rels/")
+            .map(|(dir, _)| dir)
+            .unwrap_or("")
+    } else {
+        ""
+    };
+    let mut parts: Vec<&str> = if source_part.is_empty() {
+        Vec::new()
+    } else {
+        source_part.split('/').filter(|s| !s.is_empty()).collect()
+    };
+    for comp in Path::new(target).components() {
+        match comp {
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::Normal(seg) => {
+                if let Some(s) = seg.to_str() {
+                    parts.push(s);
+                }
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    parts.join("/")
 }
 
 fn new_xml_writer() -> Result<Writer<Cursor<Vec<u8>>>> {
@@ -758,7 +875,6 @@ fn presentation_xml(slide_count: usize, has_notes: bool) -> Result<Vec<u8>> {
     let mut sld_sz = BytesStart::new("p:sldSz");
     sld_sz.push_attribute(("cx", cx.as_str()));
     sld_sz.push_attribute(("cy", cy.as_str()));
-    sld_sz.push_attribute(("type", "screen16x9"));
     writer.write_event(Event::Empty(sld_sz))?;
 
     let notes_cx = NOTES_WIDTH_EMU.to_string();
@@ -889,7 +1005,7 @@ fn notes_slide_xml(notes_text: &str) -> Result<Vec<u8>> {
 
 fn notes_master_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:notesMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:notesMaster>"#.to_string()
+<p:notesMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="1143000"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="4572000"/><a:ext cx="5486400" cy="3886200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0"/><a:lstStyle/><a:p><a:endParaRPr lang="ja-JP"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:notesStyle/></p:notesMaster>"#.to_string()
 }
 
 fn blank_slide_xml() -> Result<Vec<u8>> {
@@ -935,7 +1051,7 @@ fn slide_layout_xml() -> String {
 
 fn theme_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#.to_string()
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>"#.to_string()
 }
 
 #[cfg(test)]
@@ -1088,5 +1204,39 @@ mod tests {
         assert!(ct_xml.contains(r#"Extension="png""#));
         assert!(ct_xml.contains("/ppt/notesSlides/notesSlide1.xml"));
         assert!(ct_xml.contains("/ppt/notesMasters/notesMaster1.xml"));
+    }
+
+    #[test]
+    fn postflight_rejects_dangling_rel_duplicate_shape_id_and_bad_color() {
+        let base = vec![
+            (
+                "[Content_Types].xml".to_string(),
+                br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/xml"/></Types>"#.to_vec(),
+            ),
+            (
+                "_rels/.rels".to_string(),
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://example.com" Target="ppt/presentation.xml"/></Relationships>"#.to_vec(),
+            ),
+            (
+                "ppt/presentation.xml".to_string(),
+                br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#.to_vec(),
+            ),
+        ];
+        verify_pptx_package(&base).expect("valid package passes");
+
+        let mut dangling = base.clone();
+        dangling.push((
+            "ppt/_rels/presentation.xml.rels".to_string(),
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://example.com" Target="slides/missing.xml"/></Relationships>"#.to_vec(),
+        ));
+        assert!(verify_pptx_package(&dangling).is_err());
+
+        let mut dup_id = base.clone();
+        dup_id[2].1 = br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cNvPr id="1" name="a"/><p:cNvPr id="1" name="b"/></p:sld>"#.to_vec();
+        assert!(verify_pptx_package(&dup_id).is_err());
+
+        let mut bad_color = base;
+        bad_color[2].1 = br##"<a:srgbClr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" val="#FF0000"/>"##.to_vec();
+        assert!(verify_pptx_package(&bad_color).is_err());
     }
 }
