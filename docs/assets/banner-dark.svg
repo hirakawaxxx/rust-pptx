@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280">
+  <defs>
+    <linearGradient id="bg-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070708"/>
+      <stop offset="55%" stop-color="#110C09"/>
+      <stop offset="100%" stop-color="#1A110C"/>
+    </linearGradient>
+    <linearGradient id="accent-bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF5E1A"/>
+      <stop offset="100%" stop-color="#FF8A4C"/>
+    </linearGradient>
+    <pattern id="grid-dark" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#FF5E1A" stroke-opacity="0.08" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="280" rx="12" fill="url(#bg-dark)"/>
+  <rect width="1200" height="280" rx="12" fill="url(#grid-dark)"/>
+  <rect x="0.5" y="0.5" width="1199" height="279" rx="12" fill="none" stroke="#FF5E1A" stroke-opacity="0.32"/>
+
+  <!-- Corner reticles -->
+  <path d="M 18 34 L 18 18 L 34 18" fill="none" stroke="#FF5E1A" stroke-width="2"/>
+  <path d="M 1166 18 L 1182 18 L 1182 34" fill="none" stroke="#FF5E1A" stroke-width="2"/>
+  <path d="M 18 246 L 18 262 L 34 262" fill="none" stroke="#FF5E1A" stroke-width="2"/>
+  <path d="M 1166 262 L 1182 262 L 1182 246" fill="none" stroke="#FF5E1A" stroke-width="2"/>
+
+  <!-- Left brand mark & title -->
+  <rect x="56" y="54" width="6" height="172" fill="url(#accent-bar)"/>
+  <text x="82" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="600" fill="#FF8243" letter-spacing="3">LAB-01 // NATIVE DRAWINGML ENGINE</text>
+  <text x="80" y="156" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="72" font-weight="800" fill="#F5EFE6" letter-spacing="-2">rust-pptx</text>
+  <text x="82" y="198" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" fill="#CFC5B8">Single-binary Rust CLI, MCP Server &amp; Local Workbench for SVG-to-PPTX</text>
+  <text x="82" y="226" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" fill="#9A9085">ZERO PYTHON · ZERO REPAIR DIALOG · NATIVE CHARTS · ROUNDTRIP · DESIGN KITS</text>
+
+  <!-- Right schematic emblem -->
+  <g transform="translate(880, 56)">
+    <rect x="0" y="0" width="260" height="168" fill="#0B0A09" stroke="#FF5E1A" stroke-opacity="0.45" stroke-width="1"/>
+    <rect x="0" y="0" width="260" height="24" fill="#18120E"/>
+    <circle cx="14" cy="12" r="3.5" fill="#FF5E1A"/>
+    <circle cx="26" cy="12" r="3.5" fill="#5EEAD4"/>
+    <text x="42" y="16" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#9A9085">16:9 // SVG → OOXML</text>
+    <!-- Mini slide schematic -->
+    <rect x="16" y="38" width="96" height="14" fill="#F5EFE6"/>
+    <rect x="16" y="58" width="64" height="6" fill="#9A9085"/>
+    <rect x="16" y="76" width="102" height="74" fill="#161210" stroke="#FF5E1A" stroke-opacity="0.4"/>
+    <text x="26" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700" fill="#FF5E1A">100%</text>
+    <text x="26" y="134" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" fill="#CFC5B8">NATIVE SHAPES</text>
+    <!-- Mini bar chart -->
+    <rect x="132" y="76" width="112" height="74" fill="#161210" stroke="#5EEAD4" stroke-opacity="0.35"/>
+    <rect x="148" y="118" width="16" height="22" fill="#9A9085"/>
+    <rect x="172" y="102" width="16" height="38" fill="#FF8243"/>
+    <rect x="196" y="88" width="16" height="52" fill="#FF5E1A"/>
+    <rect x="220" y="96" width="16" height="44" fill="#5EEAD4"/>
+  </g>
+</svg>
