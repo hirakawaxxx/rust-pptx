@@ -53,8 +53,12 @@
       <td>fail-closed の SVG コントラクト検証に加え、書き出し前に <code>[Content_Types].xml</code>・<code>.rels</code> 参照・<code>cNvPr</code> ID 重複・<code>srgbClr</code>・<code>notesMaster</code> / <code>theme</code> 整合を自動監査。</td>
     </tr>
     <tr>
-      <td><strong>ネイティブ PowerPoint グラフ</strong></td>
-      <td><code>&lt;g data-pptx-replace-with="chart"&gt;</code> マーカーを、埋め込み <code>.xlsx</code> 付きの編集可能な <code>column</code> / <code>bar</code> / <code>line</code> / <code>pie</code> グラフへ自動置換（追加クレート不要）。</td>
+      <td><strong>ネイティブグラフ &amp; テーブル</strong></td>
+      <td><code>&lt;g data-pptx-replace-with="chart"&gt;</code> を埋め込み <code>.xlsx</code> 付きの <code>column</code>/<code>bar</code>/<code>line</code>/<code>pie</code> グラフへ、<code>table</code> マーカーを編集可能なネイティブ PowerPoint 表（<code>&lt;a:tbl&gt;</code>）へ自動置換。</td>
+    </tr>
+    <tr>
+      <td><strong>厳選ベクターアイコン &amp; 画像クロップ</strong></td>
+      <td>MIT ライセンスの厳選アイコン 36 種（<code>&lt;use href="#icon-..."/&gt;</code>）を同梱。さらに <code>preserveAspectRatio</code> による歪みゼロクロップ（<code>&lt;a:srcRect&gt;</code>）と <code>data-pptx-bounds</code> 枠反映に対応。</td>
     </tr>
     <tr>
       <td><strong>既存 PPTX ラウンドトリップ</strong></td>

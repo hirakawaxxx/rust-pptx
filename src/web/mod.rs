@@ -17,7 +17,7 @@ use crate::store::{
     ExportRecord, LayoutPageType, PageRhythm, Project, Slide, SlideRevision, UpsertSlideInput,
     extract_layout_slots,
 };
-use crate::svg::{ValidationError, render_svg_to_png_with_fontdb, validate_svg};
+use crate::svg::{ValidationError, render_svg_to_png_with_fontdb_and_base, validate_svg};
 
 #[derive(Debug, Serialize)]
 pub struct SlideDetail {
@@ -298,14 +298,14 @@ async fn preview_slide_png(
 ) -> Response {
     let scale = query.scale.unwrap_or(1.0);
     let rendered = tokio::task::spawn_blocking(move || {
-        let svg_content = {
+        let (svg_content, project_dir) = {
             let store = state.store.lock().map_err(|_| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "database lock poisoned".to_string(),
                 )
             })?;
-            match store.get_slide(&project_id, page_index) {
+            let svg = match store.get_slide(&project_id, page_index) {
                 Ok(Some(item)) => item.revision.svg_content,
                 Ok(None) => {
                     return Err((
@@ -314,11 +314,22 @@ async fn preview_slide_png(
                     ));
                 }
                 Err(err) => return Err((StatusCode::INTERNAL_SERVER_ERROR, err.to_string())),
-            }
+            };
+            let project_dir = store
+                .get_project(&project_id)
+                .ok()
+                .flatten()
+                .and_then(|p| p.project_dir);
+            (svg, project_dir)
         };
 
-        render_svg_to_png_with_fontdb(&svg_content, scale, Arc::clone(&state.fontdb))
-            .map_err(|err| (StatusCode::BAD_REQUEST, format!("PNG render failed: {err}")))
+        render_svg_to_png_with_fontdb_and_base(
+            &svg_content,
+            scale,
+            Arc::clone(&state.fontdb),
+            project_dir.as_deref().map(std::path::Path::new),
+        )
+        .map_err(|err| (StatusCode::BAD_REQUEST, format!("PNG render failed: {err}")))
     })
     .await;
 

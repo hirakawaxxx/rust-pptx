@@ -428,7 +428,8 @@ pub fn svg_to_slide_with_options(
     native_charts: bool,
     next_chart_index: &mut usize,
 ) -> Result<ConvertedSlide> {
-    let doc = Document::parse(svg).context("failed to parse SVG XML")?;
+    let expanded_svg = crate::assets::icons::inject_referenced_icons(svg);
+    let doc = Document::parse(&expanded_svg).context("failed to parse SVG XML")?;
     let root = doc.root_element();
     if root.tag_name().name() != "svg" {
         bail!(
@@ -582,6 +583,9 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             "g" if self.native_charts && crate::svg::is_chart_marker_group(node) => {
                 self.emit_native_chart(node)?;
             }
+            "g" if crate::svg::is_table_marker_group(node) => {
+                self.emit_native_table(node)?;
+            }
             "g" | "svg" => {
                 for child in node.children().filter(|n| n.is_element()) {
                     self.emit_node(child, &style, transform)?;
@@ -620,6 +624,210 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         Ok(())
     }
 
+    fn emit_native_table(&mut self, node: Node<'_, '_>) -> Result<()> {
+        let spec = crate::svg::parse_and_validate_table_group(node)
+            .map_err(|msg| anyhow::anyhow!("invalid native table marker: {msg}"))?;
+        let shape_id = self.alloc_id().to_string();
+        let name = node.attribute("id").unwrap_or("NativeTable");
+
+        let x = self.view_box.to_emu_x(spec.bounds.x);
+        let y = self.view_box.to_emu_y(spec.bounds.y);
+        let cx = self.view_box.to_emu_w(spec.bounds.width).max(1);
+        let cy = self.view_box.to_emu_h(spec.bounds.height).max(1);
+
+        let col_count = spec.headers.len();
+        let col_emus: Vec<i64> = if let Some(ref weights) = spec.col_widths {
+            let sum: f64 = weights.iter().sum();
+            let mut out: Vec<i64> = weights
+                .iter()
+                .map(|w| ((w / sum) * (cx as f64)).round() as i64)
+                .collect();
+            let used: i64 = out.iter().sum();
+            if let Some(last) = out.last_mut() {
+                *last = (*last + (cx - used)).max(1);
+            }
+            out
+        } else {
+            let base = (cx / (col_count as i64)).max(1);
+            let mut out = vec![base; col_count];
+            if let Some(last) = out.last_mut() {
+                *last = (cx - base * ((col_count - 1) as i64)).max(1);
+            }
+            out
+        };
+
+        let total_rows = 1 + spec.rows.len();
+        let row_h = (cy / (total_rows as i64)).max(1);
+        let font_sz = (spec.font_size * 0.75 * 100.0).round() as i64;
+        let font_sz_str = font_sz.clamp(600, 7200).to_string();
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:graphicFrame")))?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:nvGraphicFramePr")))?;
+        self.write_c_nv_pr(&shape_id, name)?;
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:cNvGraphicFramePr")))?;
+        let mut locks = BytesStart::new("a:graphicFrameLocks");
+        locks.push_attribute(("noGrp", "1"));
+        self.writer.write_event(Event::Empty(locks))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:cNvGraphicFramePr")))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("p:nvPr")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:nvGraphicFramePr")))?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("p:xfrm")))?;
+        let mut off = BytesStart::new("a:off");
+        off.push_attribute(("x", x.to_string().as_str()));
+        off.push_attribute(("y", y.to_string().as_str()));
+        self.writer.write_event(Event::Empty(off))?;
+        let mut ext = BytesStart::new("a:ext");
+        ext.push_attribute(("cx", cx.to_string().as_str()));
+        ext.push_attribute(("cy", cy.to_string().as_str()));
+        self.writer.write_event(Event::Empty(ext))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:xfrm")))?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:graphic")))?;
+        let mut gdata = BytesStart::new("a:graphicData");
+        gdata.push_attribute((
+            "uri",
+            "http://schemas.openxmlformats.org/drawingml/2006/table",
+        ));
+        self.writer.write_event(Event::Start(gdata))?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:tbl")))?;
+        let mut tbl_pr = BytesStart::new("a:tblPr");
+        tbl_pr.push_attribute(("firstRow", "1"));
+        tbl_pr.push_attribute(("bandRow", "1"));
+        self.writer.write_event(Event::Empty(tbl_pr))?;
+
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:tblGrid")))?;
+        for w in &col_emus {
+            let mut gc = BytesStart::new("a:gridCol");
+            gc.push_attribute(("w", w.to_string().as_str()));
+            self.writer.write_event(Event::Empty(gc))?;
+        }
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:tblGrid")))?;
+
+        let all_rows = std::iter::once((true, &spec.headers))
+            .chain(spec.rows.iter().enumerate().map(|(i, r)| (i % 2 == 1, r)));
+
+        for (row_idx, (is_special, cells)) in all_rows.enumerate() {
+            let is_header = row_idx == 0;
+            let bg = if is_header {
+                spec.header_bg.as_str()
+            } else if is_special {
+                spec.alt_row_bg.as_str()
+            } else {
+                spec.row_bg.as_str()
+            };
+            let fg = if is_header {
+                spec.header_text.as_str()
+            } else {
+                spec.text_color.as_str()
+            };
+
+            let mut tr = BytesStart::new("a:tr");
+            tr.push_attribute(("h", row_h.to_string().as_str()));
+            self.writer.write_event(Event::Start(tr))?;
+
+            for cell_text in cells {
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:tc")))?;
+
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:txBody")))?;
+                self.writer
+                    .write_event(Event::Empty(BytesStart::new("a:bodyPr")))?;
+                self.writer
+                    .write_event(Event::Empty(BytesStart::new("a:lstStyle")))?;
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:p")))?;
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:r")))?;
+                let mut rpr = BytesStart::new("a:rPr");
+                rpr.push_attribute(("lang", "ja-JP"));
+                rpr.push_attribute(("sz", font_sz_str.as_str()));
+                if is_header {
+                    rpr.push_attribute(("b", "1"));
+                }
+                rpr.push_attribute(("dirty", "0"));
+                self.writer.write_event(Event::Start(rpr))?;
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:solidFill")))?;
+                let mut clr = BytesStart::new("a:srgbClr");
+                clr.push_attribute(("val", fg));
+                self.writer.write_event(Event::Empty(clr))?;
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:rPr")))?;
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:t")))?;
+                self.writer
+                    .write_event(Event::Text(BytesText::new(cell_text)))?;
+                self.writer.write_event(Event::End(BytesEnd::new("a:t")))?;
+                self.writer.write_event(Event::End(BytesEnd::new("a:r")))?;
+                self.writer.write_event(Event::End(BytesEnd::new("a:p")))?;
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:txBody")))?;
+
+                let mut tc_pr = BytesStart::new("a:tcPr");
+                tc_pr.push_attribute(("marL", "91440"));
+                tc_pr.push_attribute(("marR", "91440"));
+                tc_pr.push_attribute(("marT", "45720"));
+                tc_pr.push_attribute(("marB", "45720"));
+                tc_pr.push_attribute(("anchor", "ctr"));
+                self.writer.write_event(Event::Start(tc_pr))?;
+                for edge in ["a:lnL", "a:lnR", "a:lnT", "a:lnB"] {
+                    let mut ln = BytesStart::new(edge);
+                    ln.push_attribute(("w", "12700"));
+                    self.writer.write_event(Event::Start(ln))?;
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new("a:solidFill")))?;
+                    let mut bclr = BytesStart::new("a:srgbClr");
+                    bclr.push_attribute(("val", spec.border_color.as_str()));
+                    self.writer.write_event(Event::Empty(bclr))?;
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
+                    self.writer.write_event(Event::End(BytesEnd::new(edge)))?;
+                }
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:solidFill")))?;
+                let mut fclr = BytesStart::new("a:srgbClr");
+                fclr.push_attribute(("val", bg));
+                self.writer.write_event(Event::Empty(fclr))?;
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:tcPr")))?;
+
+                self.writer.write_event(Event::End(BytesEnd::new("a:tc")))?;
+            }
+
+            self.writer.write_event(Event::End(BytesEnd::new("a:tr")))?;
+        }
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:tbl")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:graphicData")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:graphic")))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:graphicFrame")))?;
+        Ok(())
+    }
+
     fn emit_use(
         &mut self,
         node: Node<'b, 'b>,
@@ -643,11 +851,23 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
 
         let dx = attr_f64(node, "x").unwrap_or(0.0);
         let dy = attr_f64(node, "y").unwrap_or(0.0);
+        let (sx, sy) = if target_id.starts_with(crate::assets::icons::ICON_PREFIX) {
+            let w = attr_f64(node, "width");
+            let h = attr_f64(node, "height");
+            match (w, h) {
+                (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (w / 24.0, h / 24.0),
+                (Some(w), None) if w > 0.0 => (w / 24.0, w / 24.0),
+                (None, Some(h)) if h > 0.0 => (h / 24.0, h / 24.0),
+                _ => (1.0, 1.0),
+            }
+        } else {
+            (1.0, 1.0)
+        };
         let offset = Affine2D {
-            a: 1.0,
+            a: sx,
             b: 0.0,
             c: 0.0,
-            d: 1.0,
+            d: sy,
             e: dx,
             f: dy,
         };
@@ -974,19 +1194,29 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             paragraphs.push(current_para);
         }
 
+        let slot_bounds = parse_node_or_parent_bounds(node);
         if !paragraphs.is_empty() {
-            self.write_text_box(base_name, base_x, base_y, style, &paragraphs, transform)?;
+            self.write_text_box(
+                base_name,
+                base_x,
+                base_y,
+                style,
+                &paragraphs,
+                transform,
+                slot_bounds,
+            )?;
         }
 
         for (idx, (sx, sy, text, span_style)) in positioned_spans.into_iter().enumerate() {
             let span_name = format!("{base_name}_span{}", idx + 1);
             let single = vec![vec![(text, span_style.clone())]];
-            self.write_text_box(&span_name, sx, sy, &span_style, &single, transform)?;
+            self.write_text_box(&span_name, sx, sy, &span_style, &single, transform, None)?;
         }
 
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_text_box(
         &mut self,
         name: &str,
@@ -995,6 +1225,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         style: &StyleState,
         paragraphs: &[Vec<(String, StyleState)>],
         transform: Affine2D,
+        slot_bounds: Option<(f64, f64, f64, f64)>,
     ) -> Result<()> {
         let (tx, ty) = transform.apply(base_x, base_y);
         let scale = transform.avg_scale();
@@ -1008,16 +1239,40 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                     .sum::<f64>()
             })
             .fold(0.0_f64, f64::max);
-        let est_w = (max_line_w + font_px * 0.8).max(font_px * 2.0);
+        let mut est_w = (max_line_w + font_px * 0.8).max(font_px * 2.0);
         let est_h = (paragraphs.len() as f64) * font_px * 1.35;
 
         // SVG text y is the baseline; shift upward by ~0.85 * font_px for top-left box origin.
         let top_y = ty - font_px * 0.85;
-        let left_x = match style.text_anchor {
+        let mut left_x = match style.text_anchor {
             TextAnchor::Start => tx,
             TextAnchor::Middle => tx - est_w * 0.5,
             TextAnchor::End => tx - est_w,
         };
+
+        let mut wrap_mode = "none";
+        if let Some((bx, _by, bw, _bh)) = slot_bounds {
+            let (bx0, _) = transform.apply(bx, 0.0);
+            let (bx1, _) = transform.apply(bx + bw, 0.0);
+            let slot_left = bx0.min(bx1);
+            let slot_right = bx0.max(bx1);
+            let slot_w = (slot_right - slot_left).max(font_px * 2.0);
+            match style.text_anchor {
+                TextAnchor::Start => {
+                    let avail = (slot_right - left_x).max(est_w);
+                    est_w = avail.min(slot_w.max(est_w));
+                }
+                TextAnchor::Middle => {
+                    left_x = slot_left;
+                    est_w = slot_w.max(est_w);
+                }
+                TextAnchor::End => {
+                    left_x = (slot_right - slot_w.max(est_w)).min(left_x);
+                    est_w = slot_w.max(est_w);
+                }
+            }
+            wrap_mode = "square";
+        }
 
         let shape_id = self.alloc_id().to_string();
 
@@ -1061,7 +1316,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         self.writer
             .write_event(Event::Start(BytesStart::new("p:txBody")))?;
         let mut body_pr = BytesStart::new("a:bodyPr");
-        body_pr.push_attribute(("wrap", "none"));
+        body_pr.push_attribute(("wrap", wrap_mode));
         body_pr.push_attribute(("lIns", "0"));
         body_pr.push_attribute(("tIns", "0"));
         body_pr.push_attribute(("rIns", "0"));
@@ -1152,6 +1407,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         }
 
         let (bytes, extension, content_type) = decode_image_source(href, self.allowed_base_dir)?;
+        let img_dims = probe_image_dimensions(&bytes);
         let img_idx = self.images.len() + 1;
         let rel_id = format!("rId{}", 10 + img_idx);
         let media_name = format!("slide{}_img{img_idx}.{extension}", self.slide_index);
@@ -1165,10 +1421,52 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
 
         let (x0, y0) = transform.apply(x, y);
         let (x1, y1) = transform.apply(x + w, y + h);
-        let min_x = x0.min(x1);
-        let min_y = y0.min(y1);
-        let width = (x1 - x0).abs();
-        let height = (y1 - y0).abs();
+        let mut min_x = x0.min(x1);
+        let mut min_y = y0.min(y1);
+        let mut width = (x1 - x0).abs();
+        let mut height = (y1 - y0).abs();
+
+        let par = parse_preserve_aspect_ratio(node.attribute("preserveAspectRatio"));
+        let mut src_rect: Option<(i32, i32, i32, i32)> = None;
+        if let Some((iw, ih)) = img_dims
+            && iw > 0
+            && ih > 0
+            && width > 0.0
+            && height > 0.0
+            && !par.is_none
+        {
+            let img_ar = f64::from(iw) / f64::from(ih);
+            let box_ar = width / height;
+            if (img_ar - box_ar).abs() > 1e-4 {
+                if par.slice {
+                    // Crop overflowing axis via OOXML <a:srcRect> (100_000 = 100%).
+                    if img_ar > box_ar {
+                        let visible_frac = box_ar / img_ar;
+                        let crop_total = ((1.0 - visible_frac) * 100_000.0).round() as i32;
+                        let left = (f64::from(crop_total) * par.align_x).round() as i32;
+                        let right = crop_total - left;
+                        src_rect = Some((left, 0, right, 0));
+                    } else {
+                        let visible_frac = img_ar / box_ar;
+                        let crop_total = ((1.0 - visible_frac) * 100_000.0).round() as i32;
+                        let top = (f64::from(crop_total) * par.align_y).round() as i32;
+                        let bottom = crop_total - top;
+                        src_rect = Some((0, top, 0, bottom));
+                    }
+                } else {
+                    // Meet: fit inside box preserving aspect ratio without distortion.
+                    if img_ar > box_ar {
+                        let new_h = width / img_ar;
+                        min_y += (height - new_h) * par.align_y;
+                        height = new_h;
+                    } else {
+                        let new_w = height * img_ar;
+                        min_x += (width - new_w) * par.align_x;
+                        width = new_w;
+                    }
+                }
+            }
+        }
 
         let shape_id = self.alloc_id().to_string();
         let name = node.attribute("id").unwrap_or("Image");
@@ -1198,6 +1496,22 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         let mut blip = BytesStart::new("a:blip");
         blip.push_attribute(("r:embed", rel_id.as_str()));
         self.writer.write_event(Event::Empty(blip))?;
+        if let Some((l, t, r, b)) = src_rect {
+            let mut sr = BytesStart::new("a:srcRect");
+            if l > 0 {
+                sr.push_attribute(("l", l.to_string().as_str()));
+            }
+            if t > 0 {
+                sr.push_attribute(("t", t.to_string().as_str()));
+            }
+            if r > 0 {
+                sr.push_attribute(("r", r.to_string().as_str()));
+            }
+            if b > 0 {
+                sr.push_attribute(("b", b.to_string().as_str()));
+            }
+            self.writer.write_event(Event::Empty(sr))?;
+        }
         self.writer
             .write_event(Event::Start(BytesStart::new("a:stretch")))?;
         self.writer
@@ -2235,6 +2549,110 @@ fn parse_percent_or_unit(raw: &str) -> Option<f64> {
     }
 }
 
+fn parse_node_or_parent_bounds(node: Node<'_, '_>) -> Option<(f64, f64, f64, f64)> {
+    for candidate in [Some(node), node.parent_element()].into_iter().flatten() {
+        let Some(raw) = candidate.attribute("data-pptx-bounds") else {
+            continue;
+        };
+        let nums: Vec<f64> = raw
+            .split_whitespace()
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        if nums.len() == 4 && nums.iter().all(|v| v.is_finite()) && nums[2] > 0.0 && nums[3] > 0.0 {
+            return Some((nums[0], nums[1], nums[2], nums[3]));
+        }
+    }
+    None
+}
+
+struct PreserveAspectRatio {
+    is_none: bool,
+    slice: bool,
+    align_x: f64,
+    align_y: f64,
+}
+
+fn parse_preserve_aspect_ratio(raw: Option<&str>) -> PreserveAspectRatio {
+    let mut par = PreserveAspectRatio {
+        is_none: false,
+        slice: false,
+        align_x: 0.5,
+        align_y: 0.5,
+    };
+    let Some(s) = raw else {
+        return par;
+    };
+    for token in s.split_whitespace() {
+        if token == "none" {
+            par.is_none = true;
+        } else if token == "slice" {
+            par.slice = true;
+        } else if token == "meet" {
+            par.slice = false;
+        } else if token.starts_with('x') && token.len() == 8 {
+            par.align_x = match &token[0..4] {
+                "xMin" => 0.0,
+                "xMax" => 1.0,
+                _ => 0.5,
+            };
+            par.align_y = match &token[4..8] {
+                "YMin" => 0.0,
+                "YMax" => 1.0,
+                _ => 0.5,
+            };
+        }
+    }
+    par
+}
+
+/// Probes pixel dimensions `(width, height)` from PNG, JPEG, or GIF headers without external crates.
+fn probe_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: 8-byte signature + IHDR chunk (width at 16..20, height at 20..24)
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+        let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // GIF: "GIF87a" / "GIF89a" + little-endian u16 width/height at 6..10
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u32::from(u16::from_le_bytes(bytes[6..8].try_into().ok()?));
+        let h = u32::from(u16::from_le_bytes(bytes[8..10].try_into().ok()?));
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // JPEG: scan SOF0..SOF3 markers (0xFF 0xC0..0xC3)
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            i += 2;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if matches!(marker, 0x01 | 0xD0..=0xD8) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            if matches!(marker, 0xC0..=0xC3) && seg_len >= 7 {
+                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            i += seg_len;
+        }
+    }
+    None
+}
+
 fn decode_image_source(
     href: &str,
     allowed_base_dir: Option<&Path>,
@@ -2466,5 +2884,68 @@ mod tests {
         assert!(xml.contains(r#"name="multiCol_span1""#));
         assert!(xml.contains("Col A"));
         assert!(xml.contains("Col B"));
+    }
+
+    #[test]
+    fn converts_image_slice_crop_bounds_frame_bundled_icon_and_native_table() {
+        const TINY_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <image id="heroPhoto" x="64" y="48" width="400" height="100" preserveAspectRatio="xMidYMid slice" href="data:image/png;base64,{TINY_PNG}"/>
+              <g data-pptx-placeholder="title" data-pptx-bounds="64 180 900 80">
+                <text id="boundTitle" x="64" y="232" font-size="36" fill="#18181B">Bounded Slot Title</text>
+              </g>
+              <use href="#icon-shield" x="1020" y="180" width="48" height="48" stroke="#18181B" stroke-width="2"/>
+              <g id="cmpTable" data-pptx-replace-with="table" data-x="64" data-y="300" data-width="1152" data-height="320">
+                <metadata type="application/json">
+                  {{"headers":["Metric","Before","After"],"rows":[["Build","120s","8s"],["Repair","Yes","Zero"]]}}
+                </metadata>
+                <rect x="64" y="300" width="1152" height="320" fill="#F4F4F5"/>
+              </g>
+            </svg>"##
+        );
+
+        let report = crate::svg::validate_svg(&svg);
+        assert!(report.valid, "unexpected errors: {:?}", report.errors);
+
+        let converted = svg_to_slide(&svg, 1).expect("convert phase12 svg");
+        let xml = String::from_utf8(converted.xml).expect("utf8 xml");
+
+        // 1. 1x1 PNG in 400x100 slice box produces vertical <a:srcRect t=... b=...>
+        assert!(xml.contains("<a:srcRect "), "expected srcRect in: {xml}");
+        // 2. data-pptx-bounds sets wrap="square" on bounded text box
+        assert!(xml.contains(r#"wrap="square""#));
+        // 3. Bundled #icon-shield expanded into DrawingML custom geometry
+        assert!(xml.contains("<a:custGeom>"));
+        // 4. Native PowerPoint table emitted
+        assert!(xml.contains("http://schemas.openxmlformats.org/drawingml/2006/table"));
+        assert!(xml.contains("<a:tbl>"));
+        assert!(xml.contains("Before"));
+        assert!(xml.contains("Zero"));
+
+        // Full PPTX package + postflight verification passes cleanly
+        let pptx = crate::pptx::build_pptx_from_svgs(&[crate::pptx::SlideInput {
+            svg,
+            speaker_notes: None,
+        }])
+        .expect("build pptx with phase12 features");
+        assert!(pptx.starts_with(b"PK\x03\x04"));
+
+        // Bounds overflow warning triggers when text exceeds data-pptx-bounds
+        let overflow_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+          <g data-pptx-bounds="64 64 120 40">
+            <text x="64" y="96" font-size="24" fill="#18181B">This text is way too long for a 120px bounds box</text>
+          </g>
+        </svg>"##;
+        let overflow_report = crate::svg::validate_svg(overflow_svg);
+        assert!(overflow_report.valid);
+        assert!(
+            overflow_report
+                .warnings
+                .iter()
+                .any(|w| w.code == "bounds_overflow"),
+            "expected bounds_overflow warning, got: {:?}",
+            overflow_report.warnings
+        );
     }
 }

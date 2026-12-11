@@ -161,13 +161,13 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
     };
     for node in doc.descendants().filter(|n| n.is_element()) {
         if node.tag_name().name() == "metadata" {
-            let in_chart_group = node
-                .parent_element()
-                .is_some_and(super::chart::is_chart_marker_group);
-            if !in_chart_group {
+            let in_allowed_group = node.parent_element().is_some_and(|p| {
+                super::chart::is_chart_marker_group(p) || super::table::is_table_marker_group(p)
+            });
+            if !in_allowed_group {
                 errors.push(ValidationError {
                     code: "disallowed_metadata_location".to_string(),
-                    message: "<metadata> is only allowed directly inside <g data-pptx-replace-with=\"chart\">".to_string(),
+                    message: "<metadata> is only allowed directly inside <g data-pptx-replace-with=\"chart|table\">".to_string(),
                     element: Some("metadata".to_string()),
                 });
             }
@@ -176,6 +176,14 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
         {
             errors.push(ValidationError {
                 code: "invalid_chart_metadata".to_string(),
+                message: msg,
+                element: Some("g".to_string()),
+            });
+        } else if super::table::is_table_marker_group(node)
+            && let Err(msg) = super::table::parse_and_validate_table_group(node)
+        {
+            errors.push(ValidationError {
+                code: "invalid_table_metadata".to_string(),
                 message: msg,
                 element: Some("g".to_string()),
             });
@@ -286,6 +294,24 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                             });
                         }
 
+                        if let Some((bx, by, bw, bh)) = nearest_pptx_bounds(node) {
+                            const PAD: f64 = 8.0;
+                            if left < bx - PAD
+                                || top < by - PAD
+                                || right > bx + bw + PAD
+                                || bottom > by + bh + PAD
+                            {
+                                warnings.push(ValidationError {
+                                    code: "bounds_overflow".to_string(),
+                                    message: format!(
+                                        "<text> '{}' may overflow data-pptx-bounds ({bx} {by} {bw} {bh})",
+                                        first_line.chars().take(24).collect::<String>()
+                                    ),
+                                    element: Some("text".to_string()),
+                                });
+                            }
+                        }
+
                         for (ox1, oy1, ox2, oy2, other) in &text_boxes {
                             let iw = right.min(*ox2) - left.max(*ox1);
                             let ih = bottom.min(*oy2) - top.max(*oy1);
@@ -359,6 +385,22 @@ fn attr_num(node: roxmltree::Node<'_, '_>, name: &str) -> Option<f64> {
 
 fn has_ancestor_transform(node: roxmltree::Node<'_, '_>) -> bool {
     node.ancestors().any(|a| a.attribute("transform").is_some())
+}
+
+fn nearest_pptx_bounds(node: roxmltree::Node<'_, '_>) -> Option<(f64, f64, f64, f64)> {
+    for anc in node.ancestors() {
+        let Some(raw) = anc.attribute("data-pptx-bounds") else {
+            continue;
+        };
+        let nums: Vec<f64> = raw
+            .split_whitespace()
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        if nums.len() == 4 && nums.iter().all(|v| v.is_finite()) && nums[2] > 0.0 && nums[3] > 0.0 {
+            return Some((nums[0], nums[1], nums[2], nums[3]));
+        }
+    }
+    None
 }
 
 fn is_out_of_viewbox(x1: f64, y1: f64, x2: f64, y2: f64, vb: ViewBox) -> bool {
