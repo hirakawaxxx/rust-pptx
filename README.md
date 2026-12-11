@@ -29,8 +29,8 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/slides/slide-01.png" alt="Cover // rust-pptx LAB-01" /></td>
-    <td width="50%"><img src="docs/assets/slides/slide-04.png" alt="1 Binary. Zero Repair." /></td>
+    <td width="50%"><img src="docs/assets/slides-en/slide-01.png" alt="Cover // rust-pptx LAB-01" /></td>
+    <td width="50%"><img src="docs/assets/slides-en/slide-04.png" alt="1 Binary. Zero Repair." /></td>
   </tr>
 </table>
 
@@ -81,8 +81,8 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/slides/slide-02.png" alt="01 // Why rust-pptx" /></td>
-    <td width="50%"><img src="docs/assets/slides/slide-05.png" alt="03 // Core Capabilities" /></td>
+    <td width="50%"><img src="docs/assets/slides-en/slide-02.png" alt="01 // Why rust-pptx" /></td>
+    <td width="50%"><img src="docs/assets/slides-en/slide-05.png" alt="03 // Core Capabilities" /></td>
   </tr>
 </table>
 
@@ -110,8 +110,8 @@ flowchart LR
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/slides/slide-03.png" alt="02 // System Architecture" /></td>
-    <td width="50%"><img src="docs/assets/slides/slide-06.png" alt="04 // Zero-Repair Pipeline" /></td>
+    <td width="50%"><img src="docs/assets/slides-en/slide-03.png" alt="02 // System Architecture" /></td>
+    <td width="50%"><img src="docs/assets/slides-en/slide-06.png" alt="04 // Zero-Repair Pipeline" /></td>
   </tr>
 </table>
 
@@ -187,7 +187,7 @@ rust-pptx project history <project_id> <page_index>
 ```
 
 <div align="center">
-  <img src="docs/assets/slides/slide-07.png" alt="05 // Quick Start" width="76%" />
+  <img src="docs/assets/slides-en/slide-07.png" alt="05 // Quick Start" width="76%" />
 </div>
 
 ---
