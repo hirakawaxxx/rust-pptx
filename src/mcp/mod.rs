@@ -291,6 +291,68 @@ pub struct GetDesignAssetParams {
     pub id: String,
 }
 
+/// Topic of the deck authoring guide returned by `get_deck_guide`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeckGuideTopic {
+    /// The full workflow (the `SKILL.md` body).
+    Overview,
+    /// How to fix each Anti-Slop validation warning, with examples.
+    AntiSlop,
+    /// PowerPoint-editable native charts.
+    NativeCharts,
+    /// PowerPoint-editable native tables.
+    NativeTables,
+    /// Built-in vector icons and image cropping.
+    IconsAndImages,
+    /// Choosing `page_rhythm` for `upsert_slide`.
+    PageRhythm,
+    /// Adding slides to an existing PPTX via `base_pptx_path`.
+    PptxRoundtrip,
+    /// The SVG contract specification.
+    SvgContract,
+    /// Strategist role instructions (structure design).
+    Strategist,
+    /// Executor role instructions (slide SVG generation).
+    Executor,
+}
+
+impl DeckGuideTopic {
+    pub const ALL: [Self; 10] = [
+        Self::Overview,
+        Self::AntiSlop,
+        Self::NativeCharts,
+        Self::NativeTables,
+        Self::IconsAndImages,
+        Self::PageRhythm,
+        Self::PptxRoundtrip,
+        Self::SvgContract,
+        Self::Strategist,
+        Self::Executor,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Overview => "overview",
+            Self::AntiSlop => "anti-slop",
+            Self::NativeCharts => "native-charts",
+            Self::NativeTables => "native-tables",
+            Self::IconsAndImages => "icons-and-images",
+            Self::PageRhythm => "page-rhythm",
+            Self::PptxRoundtrip => "pptx-roundtrip",
+            Self::SvgContract => "svg-contract",
+            Self::Strategist => "strategist",
+            Self::Executor => "executor",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct GetDeckGuideParams {
+    /// Guide topic to fetch, e.g. `overview`, `anti-slop`, `native-charts`, `native-tables`.
+    pub topic: DeckGuideTopic,
+}
+
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LayoutSlotDto {
     pub placeholder: String,
@@ -443,6 +505,26 @@ impl RustPptxServer {
             server: env!("CARGO_PKG_NAME").to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
         })
+    }
+
+    #[tool(
+        name = "get_deck_guide",
+        description = "Return a section of the rust-pptx deck authoring guide as Markdown. Read `overview` before creating slides if the server instructions were not shown to you; read `anti-slop` when upsert_slide returns validation_warnings; read `native-charts`, `native-tables`, `icons-and-images`, `page-rhythm`, or `pptx-roundtrip` before using that feature."
+    )]
+    fn get_deck_guide(
+        &self,
+        Parameters(params): Parameters<GetDeckGuideParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let topic = params.topic.as_str();
+        let Some((uri, content)) = assets::get_deck_guide(topic) else {
+            return Err(McpError::invalid_params(
+                format!("unknown guide topic: {topic}"),
+                None,
+            ));
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "<!-- {uri} -->\n{content}"
+        ))]))
     }
 
     #[tool(
@@ -1647,6 +1729,7 @@ mod tests {
             "get_slide",
             "preview_slide",
             "export_pptx",
+            "get_deck_guide",
         ] {
             assert!(
                 tools.iter().any(|tool| tool["name"] == expected),
@@ -2070,6 +2153,108 @@ mod tests {
             skills_json["result"]["skills"][0]["uri"],
             assets::DECK_SKILL_URI
         );
+
+        drop(writer);
+        drop(lines);
+        server_task.abort();
+    }
+
+    #[test]
+    fn deck_guide_topic_enum_matches_asset_topics() {
+        let enum_topics: Vec<&str> = DeckGuideTopic::ALL.iter().map(|t| t.as_str()).collect();
+        let asset_topics: Vec<&str> = assets::DECK_GUIDE_TOPICS.iter().map(|(t, _)| *t).collect();
+        assert_eq!(enum_topics, asset_topics);
+        for topic in DeckGuideTopic::ALL {
+            assert_eq!(
+                serde_json::to_value(topic).expect("serialize topic"),
+                json!(topic.as_str()),
+                "serde name and as_str() differ"
+            );
+        }
+    }
+
+    /// Claude Code probes with `server/discover` (protocol 2026-07-28) and reads `instructions`
+    /// from it. This checks that path end to end, plus `get_deck_guide` on the same revision.
+    #[tokio::test]
+    async fn stdio_server_discover_2026_07_28_and_get_deck_guide() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let state = Arc::new(AppState::in_memory_for_tests().expect("in-memory state"));
+        let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let running = rmcp::serve_server(RustPptxServer::new(state), server_io)
+                .await
+                .expect("serve stdio");
+            let _ = running.waiting().await;
+        });
+
+        let (reader, mut writer) = tokio::io::split(client_io);
+        let mut lines = BufReader::new(reader).lines();
+        let meta = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": { "io.modelcontextprotocol/skills": {} }
+            },
+            "io.modelcontextprotocol/clientInfo": { "name": "discover-test", "version": "0.1.0" }
+        });
+
+        let requests = [
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "server/discover",
+                "params": { "_meta": meta.clone() }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "_meta": meta.clone(),
+                    "name": "get_deck_guide",
+                    "arguments": { "topic": "native-tables" }
+                }
+            }),
+        ];
+
+        let mut responses = Vec::new();
+        for req in requests {
+            writer
+                .write_all(format!("{req}\n").as_bytes())
+                .await
+                .expect("write request");
+            writer.flush().await.expect("flush request");
+            let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .expect("response timeout")
+                .expect("read response")
+                .expect("line");
+            responses.push(serde_json::from_str::<Value>(&line).expect("parse response"));
+        }
+
+        let discover = &responses[0]["result"];
+        assert!(
+            discover["supportedVersions"]
+                .as_array()
+                .expect("supportedVersions")
+                .iter()
+                .any(|v| v == "2026-07-28"),
+            "server/discover must offer 2026-07-28: {discover}"
+        );
+        assert!(
+            discover["capabilities"]["extensions"]["io.modelcontextprotocol/skills"].is_object(),
+            "server/discover must advertise skills extension: {discover}"
+        );
+        let instructions = discover["instructions"].as_str().expect("instructions");
+        assert!(instructions.chars().count() <= assets::SERVER_INSTRUCTIONS_MAX_CHARS);
+        assert!(instructions.contains("get_deck_guide"));
+
+        let guide = &responses[1]["result"];
+        assert_ne!(guide["isError"], true, "get_deck_guide failed: {guide}");
+        let text = guide["content"][0]["text"].as_str().expect("guide text");
+        assert!(text.contains("skill://rust-pptx-deck/references/native-tables.md"));
+        assert!(text.contains("data-pptx-replace-with=\"table\""));
 
         drop(writer);
         drop(lines);
