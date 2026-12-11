@@ -121,6 +121,36 @@ const DECK_SKILL_FILES: &[SkillFileAsset] = &[
         content: EXECUTOR_PROMPT,
     },
     SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/anti-slop.md",
+        mime_type: "text/markdown",
+        content: include_str!("../../assets/skills/rust-pptx-deck/references/anti-slop.md"),
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/native-charts.md",
+        mime_type: "text/markdown",
+        content: include_str!("../../assets/skills/rust-pptx-deck/references/native-charts.md"),
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/native-tables.md",
+        mime_type: "text/markdown",
+        content: include_str!("../../assets/skills/rust-pptx-deck/references/native-tables.md"),
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/icons-and-images.md",
+        mime_type: "text/markdown",
+        content: include_str!("../../assets/skills/rust-pptx-deck/references/icons-and-images.md"),
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/page-rhythm.md",
+        mime_type: "text/markdown",
+        content: include_str!("../../assets/skills/rust-pptx-deck/references/page-rhythm.md"),
+    },
+    SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/pptx-roundtrip.md",
+        mime_type: "text/markdown",
+        content: include_str!("../../assets/skills/rust-pptx-deck/references/pptx-roundtrip.md"),
+    },
+    SkillFileAsset {
         uri: "skill://rust-pptx-deck/templates/01_cover.svg",
         mime_type: "image/svg+xml",
         content: include_str!("../../assets/templates/01_cover.svg"),
@@ -147,19 +177,80 @@ pub fn list_deck_skill_files() -> &'static [SkillFileAsset] {
     DECK_SKILL_FILES
 }
 
-/// MCP `instructions` text: the deck skill body, embedded so clients that cannot read
-/// `skill://` resources (Skills over MCP is not widely implemented) still get the rules.
-/// `SKILL.md` stays the single source of truth; the YAML frontmatter is stripped.
-pub fn server_instructions() -> String {
-    let body = DECK_SKILL_MD
+/// Guide topics served by the `get_deck_guide` tool, each mapped to one `skill://` file.
+/// `overview` is the skill body itself; the rest are the detail files that `SKILL.md`
+/// lists in its index, so the tool, the index, and `skills/list` share one source.
+pub const DECK_GUIDE_TOPICS: &[(&str, &str)] = &[
+    ("overview", DECK_SKILL_URI),
+    (
+        "anti-slop",
+        "skill://rust-pptx-deck/references/anti-slop.md",
+    ),
+    (
+        "native-charts",
+        "skill://rust-pptx-deck/references/native-charts.md",
+    ),
+    (
+        "native-tables",
+        "skill://rust-pptx-deck/references/native-tables.md",
+    ),
+    (
+        "icons-and-images",
+        "skill://rust-pptx-deck/references/icons-and-images.md",
+    ),
+    (
+        "page-rhythm",
+        "skill://rust-pptx-deck/references/page-rhythm.md",
+    ),
+    (
+        "pptx-roundtrip",
+        "skill://rust-pptx-deck/references/pptx-roundtrip.md",
+    ),
+    (
+        "svg-contract",
+        "skill://rust-pptx-deck/references/svg-contract.md",
+    ),
+    (
+        "strategist",
+        "skill://rust-pptx-deck/references/strategist.md",
+    ),
+    ("executor", "skill://rust-pptx-deck/references/executor.md"),
+];
+
+/// Upper bound on `server_instructions()` length in characters. Claude Code cuts server
+/// instructions at 4,096 characters; this leaves room for later edits to `SKILL.md`.
+pub const SERVER_INSTRUCTIONS_MAX_CHARS: usize = 3_600;
+
+/// Returns the `SKILL.md` body with its YAML frontmatter stripped.
+pub fn deck_skill_body() -> &'static str {
+    DECK_SKILL_MD
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n").map(|(_, body)| body))
         .unwrap_or(DECK_SKILL_MD)
-        .trim();
+        .trim()
+}
+
+/// MCP `instructions` text: the deck skill body (essentials plus an index of detail topics),
+/// embedded so clients that cannot read `skill://` resources still get the rules.
+/// Details live in `references/` and are fetched with the `get_deck_guide` tool.
+pub fn server_instructions() -> String {
+    let body = deck_skill_body();
     format!(
         "rust-pptx local MCP server for ppt-master compatible SVG-to-PPTX workflows. \
-         Follow the guide below before creating slides (also served at `{DECK_SKILL_URI}` for clients that support it).\n\n{body}"
+         Follow the guide below before creating slides; fetch details with the `get_deck_guide` tool \
+         (also served at `{DECK_SKILL_URI}` for clients that support it).\n\n{body}"
     )
+}
+
+/// Looks up the guide text for a `get_deck_guide` topic.
+pub fn get_deck_guide(topic: &str) -> Option<(&'static str, &'static str)> {
+    let (_, uri) = DECK_GUIDE_TOPICS.iter().find(|(t, _)| *t == topic)?;
+    let content = if *uri == DECK_SKILL_URI {
+        deck_skill_body()
+    } else {
+        get_skill_file(uri)?.content
+    };
+    Some((uri, content))
 }
 
 /// Looks up a bundled `skill://` file by URI.
@@ -180,6 +271,61 @@ mod tests {
         assert!(text.contains("flat_hierarchy"));
         assert!(text.contains("create_project"));
         assert!(text.contains(DECK_SKILL_URI));
+        for required in [
+            "upsert_slide",
+            "preview_slide",
+            "export_pptx",
+            "get_deck_guide",
+            "card_overload",
+            "generic_font_only",
+        ] {
+            assert!(text.contains(required), "instructions missing `{required}`");
+        }
+    }
+
+    #[test]
+    fn server_instructions_fit_client_truncation_limit() {
+        let chars = server_instructions().chars().count();
+        assert!(
+            chars <= SERVER_INSTRUCTIONS_MAX_CHARS,
+            "server instructions are {chars} chars; keep them within {SERVER_INSTRUCTIONS_MAX_CHARS} \
+             (Claude Code truncates at 4,096) by moving details into references/"
+        );
+    }
+
+    #[test]
+    fn every_guide_topic_resolves_and_is_indexed_in_skill_md() {
+        let body = deck_skill_body();
+        for (topic, uri) in DECK_GUIDE_TOPICS {
+            let (got_uri, content) = get_deck_guide(topic).expect("topic resolves");
+            assert_eq!(got_uri, *uri);
+            assert!(!content.trim().is_empty(), "empty guide for {topic}");
+            if *topic != "overview" {
+                assert!(
+                    body.contains(&format!("`{topic}`")),
+                    "SKILL.md index does not mention `{topic}`"
+                );
+                let rel = uri
+                    .strip_prefix("skill://rust-pptx-deck/")
+                    .expect("skill uri");
+                assert!(body.contains(rel), "SKILL.md index does not mention {rel}");
+                assert_eq!(get_skill_file(uri).expect("skill file").content, content);
+            }
+        }
+        assert!(get_deck_guide("unknown").is_none());
+    }
+
+    #[test]
+    fn every_reference_file_is_a_guide_topic() {
+        for file in list_deck_skill_files() {
+            if file.uri.contains("/references/") {
+                assert!(
+                    DECK_GUIDE_TOPICS.iter().any(|(_, uri)| *uri == file.uri),
+                    "{} has no get_deck_guide topic",
+                    file.uri
+                );
+            }
+        }
     }
 
     #[test]

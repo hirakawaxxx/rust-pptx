@@ -199,7 +199,7 @@ rust-pptx project history <project_id> <page_index>
 ## Reference Details
 
 <details>
-<summary><strong>MCP Tools (11 tools)</strong></summary>
+<summary><strong>MCP Tools (12 tools)</strong></summary>
 
 | Tool | Purpose |
 |---|---|
@@ -214,6 +214,7 @@ rust-pptx project history <project_id> <page_index>
 | `get_design_asset` | Fetch Brand tokens/guidelines, Layout SVG + `data-pptx-bounds` slots, or Kit contents |
 | `save_design_asset` | Create or update a user-defined Kit, Brand, or wireframe Layout |
 | `import_pptx_kit` | Extract a Kit (Brand from `theme1.xml` + wireframe Layouts) from an existing `.pptx` |
+| `get_deck_guide` | Return one section of the deck authoring guide (`overview`, `anti-slop`, `native-charts`, `native-tables`, …) as Markdown |
 
 </details>
 

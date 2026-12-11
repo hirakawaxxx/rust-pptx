@@ -199,7 +199,7 @@ rust-pptx project history <project_id> <page_index>
 ## リファレンス詳細
 
 <details>
-<summary><strong>MCP ツール一覧（全 11 ツール）</strong></summary>
+<summary><strong>MCP ツール一覧（全 12 ツール）</strong></summary>
 
 | ツール名 | 用途 |
 |---|---|
@@ -214,6 +214,7 @@ rust-pptx project history <project_id> <page_index>
 | `get_design_asset` | Brand トークン・指針、Layout SVG＋`data-pptx-bounds` スロット、Kit 詳細を取得 |
 | `save_design_asset` | ユーザー独自の Kit / Brand / Layout を SQLite に作成・更新 |
 | `import_pptx_kit` | 既存 `.pptx` の `theme1.xml` とスライド配置枠から Kit（Brand + Layouts）を自動抽出 |
+| `get_deck_guide` | デッキ作成ガイドの節（`overview`・`anti-slop`・`native-charts`・`native-tables` など）を Markdown で返す |
 
 </details>
 
