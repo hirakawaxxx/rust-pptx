@@ -334,10 +334,7 @@ fn has_slide_pause_comma(heading: &str) -> bool {
         "とき、",
         "場合、",
     ];
-    if allowed.iter().any(|p| heading.contains(p)) {
-        return false;
-    }
-    true
+    !allowed.iter().any(|p| heading.contains(p))
 }
 
 #[cfg(test)]
