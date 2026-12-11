@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <g data-pptx-placeholder="title" data-pptx-bounds="64 48 1152 64">
+    <text x="64" y="92" font-family="sans-serif" font-size="30" font-weight="700" fill="#18181B">Key Takeaway Headline (35% Narrative / 65% Visual)</text>
+  </g>
+  <line x1="64" y1="124" x2="1216" y2="124" stroke="#E4E4E7" stroke-width="1"/>
+  <g data-pptx-placeholder="body" data-pptx-bounds="64 164 384 472">
+    <text x="64" y="196" font-family="sans-serif" font-size="18" font-weight="700" fill="#18181B">01. Core Point</text>
+    <text x="64" y="226" font-family="sans-serif" font-size="15" fill="#52525B">Brief supporting explanation in two concise lines.</text>
+    <line x1="64" y1="276" x2="432" y2="276" stroke="#E4E4E7" stroke-width="1"/>
+    <text x="64" y="316" font-family="sans-serif" font-size="18" font-weight="700" fill="#18181B">02. Implication</text>
+    <text x="64" y="346" font-family="sans-serif" font-size="15" fill="#52525B">Why this shift matters for the decision ahead.</text>
+    <line x1="64" y1="396" x2="432" y2="396" stroke="#E4E4E7" stroke-width="1"/>
+    <text x="64" y="436" font-family="sans-serif" font-size="18" font-weight="700" fill="#18181B">03. Next Step</text>
+    <text x="64" y="466" font-family="sans-serif" font-size="15" fill="#52525B">Concrete action tied directly to the evidence.</text>
+  </g>
+  <g data-pptx-placeholder="visual" data-pptx-bounds="488 164 728 472">
+    <rect x="488" y="164" width="728" height="472" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="1"/>
+    <text x="852" y="406" font-family="sans-serif" font-size="16" fill="#71717A" text-anchor="middle">DIAGRAM / ARCHITECTURE / CHART SLOT (65%)</text>
+  </g>
+  <g data-pptx-placeholder="footer" data-pptx-bounds="64 660 1152 28">
+    <text x="64" y="680" font-family="sans-serif" font-size="12" fill="#71717A">Source / Footnote</text>
+  </g>
+</svg>

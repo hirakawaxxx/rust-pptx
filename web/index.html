@@ -802,6 +802,84 @@
       z-index: 60;
     }
     .toast.show { opacity: 1; }
+
+    /* Design Assets Navigation & Views */
+    .nav-tabs { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+    .nav-tab {
+      background: transparent;
+      color: var(--ink-muted);
+      border: 1px solid transparent;
+      padding: 4px 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      cursor: pointer;
+    }
+    .nav-tab:hover { color: var(--ink); border-color: var(--line); }
+    .nav-tab[aria-pressed="true"] {
+      color: var(--accent-ink);
+      background: var(--accent);
+      border-color: var(--accent);
+      font-weight: 700;
+    }
+    .asset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 18px;
+    }
+    .asset-card {
+      border: 1px solid var(--line);
+      background: var(--bg-surface);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      color: var(--ink);
+      transition: border-color var(--t-fast), background var(--t-fast);
+    }
+    .asset-card:hover { border-color: var(--accent); background: var(--bg-hover); }
+    .asset-thumb {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border: 1px solid var(--line);
+      background: #ffffff;
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+    }
+    .asset-thumb svg { width: 100%; height: 100%; display: block; }
+    .swatch-strip { display: flex; height: 22px; border: 1px solid var(--line); overflow: hidden; }
+    .swatch-strip span { flex: 1; display: block; }
+    .swatch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+    .swatch-item { border: 1px solid var(--line); background: var(--bg-surface-2); padding: 8px; font-family: var(--font-mono); font-size: 11px; }
+    .swatch-box { height: 34px; border: 1px solid var(--line); margin-bottom: 6px; }
+    .detail-two-col { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(280px, 1fr); gap: 28px; align-items: start; }
+    @media (max-width: 960px) { .detail-two-col { grid-template-columns: 1fr; } }
+    .kv-table { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 11.5px; }
+    .kv-table th, .kv-table td { border-bottom: 1px solid var(--line); padding: 8px 6px; text-align: left; }
+    .kv-table th { color: var(--ink-muted); font-weight: 600; }
+    .pill-tag {
+      display: inline-block;
+      padding: 2px 6px;
+      border: 1px solid var(--line-strong);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent-bright);
+    }
+    .link-chip {
+      background: var(--accent-tint);
+      color: var(--accent-bright);
+      border: 1px solid var(--line-strong);
+      padding: 3px 8px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .link-chip:hover { border-color: var(--accent); color: var(--ink); }
   </style>
 </head>
 <body>
@@ -812,9 +890,16 @@
           <span class="wordmark-bar" aria-hidden="true"></span>
           <span>RUST-PPTX // LAB-01</span>
         </button>
+        <nav class="nav-tabs" aria-label="主要セクション">
+          <button type="button" class="nav-tab" data-nav="home" aria-pressed="true">PROJECTS</button>
+          <button type="button" class="nav-tab" data-nav="kits" aria-pressed="false">KITS</button>
+          <button type="button" class="nav-tab" data-nav="brands" aria-pressed="false">BRANDS</button>
+          <button type="button" class="nav-tab" data-nav="layouts" aria-pressed="false">LAYOUTS</button>
+        </nav>
         <span id="studioCrumb" class="crumb-sep" style="display:none;" aria-hidden="true">//</span>
         <button id="backToHomeBtn" type="button" class="plain sm" style="display:none;">[00] DECK_INDEX</button>
         <select id="projectSelect" class="deck-switcher" aria-label="プロジェクト選択" style="display:none;"></select>
+        <button id="projectBrandLink" type="button" class="link-chip" style="display:none;"></button>
         <span class="endpoint-label">MCP <b>ONLINE</b> · /mcp · WAL</span>
       </div>
       <div class="topbar-right">
@@ -918,6 +1003,11 @@
         <div id="inspectorBody" class="inspector-body" role="tabpanel" aria-labelledby="tab-revisions"></div>
       </aside>
     </main>
+
+    <!-- VIEW 3: DESIGN ASSETS (KITS / BRANDS / LAYOUTS LIST & DETAIL) -->
+    <section id="assetView" class="home-view" aria-label="Design Kits / Brands / Layouts">
+      <div id="assetContainer" class="home-container"></div>
+    </section>
   </div>
 
   <!-- Design Spec Modal -->
@@ -947,7 +1037,10 @@
       showGrid: false,
       zoom: 1,
       lastFocusedBeforeModal: null,
-      pngNonce: 0
+      pngNonce: 0,
+      assetRoute: { kind: "kits", id: null, pageType: "all" },
+      designAssets: { kits: [], brands: [], layouts: [] },
+      activeAssetDetail: null
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1280,7 +1373,10 @@
       $("nextSlideBtn").disabled = idx >= slides.length - 1;
       $("pageIndicator").textContent = `${pad2(item.slide.page_index)} / ${pad2(slides.length)}`;
       $("activeTitleLabel").textContent = item.slide.title || `Page ${item.slide.page_index}`;
-      $("activeRhythmMeter").innerHTML = renderRhythmMeter(item.slide.page_rhythm);
+      const layoutChip = item.slide.layout_id
+        ? `<button type="button" class="link-chip" style="margin-left:8px;" onclick="openAssetDetail('layout','${esc(item.slide.layout_id)}')">LAYOUT: ${esc(item.slide.layout_id)}</button>`
+        : "";
+      $("activeRhythmMeter").innerHTML = `${renderRhythmMeter(item.slide.page_rhythm)}${layoutChip}`;
       $("notesInput").value = item.active_revision.speaker_notes || "";
 
       if (state.previewMode === "png") {
@@ -1490,30 +1586,331 @@
       }
     }
 
+    async function loadDesignAssets() {
+      const data = await apiJson("/api/design-assets");
+      state.designAssets = {
+        kits: data.kits || [],
+        brands: data.brands || [],
+        layouts: data.layouts || []
+      };
+    }
+
+    async function openAssetList(kind) {
+      state.view = "assets";
+      state.assetRoute = { kind, id: null, pageType: state.assetRoute.pageType || "all" };
+      state.activeAssetDetail = null;
+      const hash = `#/${kind}`;
+      if (location.hash !== hash) history.replaceState(null, "", hash);
+      try {
+        await loadDesignAssets();
+      } catch (err) {
+        showToast(`LOAD FAILED: ${err.message}`);
+      }
+      renderAll();
+    }
+
+    async function openAssetDetail(kind, id) {
+      const singular = kind.endsWith("s") ? kind.slice(0, -1) : kind;
+      const plural = `${singular}s`;
+      state.view = "assets";
+      state.assetRoute = { kind: plural, id, pageType: state.assetRoute.pageType || "all" };
+      const hash = `#/${plural}/${encodeURIComponent(id)}`;
+      if (location.hash !== hash) history.replaceState(null, "", hash);
+      try {
+        state.activeAssetDetail = await apiJson(
+          `/api/design-assets/${encodeURIComponent(singular)}/${encodeURIComponent(id)}`
+        );
+      } catch (err) {
+        showToast(`ASSET LOAD FAILED: ${err.message}`);
+        return openAssetList(plural);
+      }
+      renderAll();
+    }
+
+    function renderAssetView() {
+      const container = $("assetContainer");
+      const { kind, id, pageType } = state.assetRoute;
+      if (id && state.activeAssetDetail) {
+        const d = state.activeAssetDetail;
+        if (d.kind === "kit") {
+          const kit = d.kit;
+          const brands = d.brands || [];
+          const layouts = d.layouts || [];
+          container.innerHTML = `
+            <div class="home-header">
+              <div>
+                <div class="home-kicker">DESIGN KIT // ${esc(kit.source_kind.toUpperCase())} ${kit.is_builtin ? "· BUILTIN" : "· USER"}</div>
+                <h1 class="home-heading">${esc(kit.name)}</h1>
+                <div class="home-meta-line">
+                  <span>ID <b>${esc(kit.id)}</b></span>
+                  ${kit.source_ref ? `<span>SOURCE <b>${esc(kit.source_ref)}</b></span>` : ""}
+                  <span><b>${pad2(brands.length)}</b> BRANDS</span>
+                  <span><b>${pad2(layouts.length)}</b> LAYOUTS</span>
+                </div>
+              </div>
+              <div class="home-tools">
+                <button type="button" class="plain sm" onclick="openAssetList('kits')">← KITS LIST</button>
+              </div>
+            </div>
+            ${kit.description ? `<p style="margin:0;color:var(--ink-2);">${esc(kit.description)}</p>` : ""}
+            <div class="section-tag"><span>BRANDS IN THIS KIT</span><span>${pad2(brands.length)}</span></div>
+            <div class="asset-grid">
+              ${brands.length ? brands.map((b) => renderBrandCardHtml(b)).join("") : `<div class="muted mono">NO BRANDS ATTACHED</div>`}
+            </div>
+            <div class="section-tag"><span>LAYOUTS IN THIS KIT</span><span>${pad2(layouts.length)}</span></div>
+            <div class="asset-grid">
+              ${layouts.length ? layouts.map((l) => renderLayoutCardHtml(l)).join("") : `<div class="muted mono">NO LAYOUTS ATTACHED</div>`}
+            </div>
+          `;
+          return;
+        }
+        if (d.kind === "brand") {
+          const b = d.brand;
+          const c = b.tokens.colors;
+          const t = b.tokens.typography;
+          const s = b.tokens.spacing;
+          const swatches = [
+            ["bg", c.bg], ["surface", c.surface], ["primary", c.primary],
+            ["accent", c.accent], ["text", c.text], ["muted", c.muted], ["border", c.border],
+            ...(c.dark_bg ? [["dark_bg", c.dark_bg]] : []),
+            ...(c.dark_text ? [["dark_text", c.dark_text]] : [])
+          ];
+          container.innerHTML = `
+            <div class="home-header">
+              <div>
+                <div class="home-kicker">BRAND SPEC_LOCK // ${b.is_builtin ? "BUILTIN" : "USER"}</div>
+                <h1 class="home-heading">${esc(b.name)}</h1>
+                <div class="home-meta-line">
+                  <span>ID <b>${esc(b.id)}</b></span>
+                  ${d.kit ? `<span>KIT <button type="button" class="link-chip" onclick="openAssetDetail('kit','${esc(d.kit.id)}')">${esc(d.kit.name)}</button></span>` : ""}
+                </div>
+              </div>
+              <div class="home-tools">
+                <button type="button" class="plain sm" onclick="openAssetList('brands')">← BRANDS LIST</button>
+              </div>
+            </div>
+            <div class="section-tag"><span>COLOR PALETTE</span><span>${pad2(swatches.length)} TOKENS</span></div>
+            <div class="swatch-grid">
+              ${swatches.map(([k, v]) => `
+                <div class="swatch-item">
+                  <div class="swatch-box" style="background:${esc(v)};"></div>
+                  <div><b>${esc(k)}</b></div>
+                  <div class="muted">${esc(v)}</div>
+                </div>
+              `).join("")}
+            </div>
+            <div class="detail-two-col">
+              <div>
+                <div class="section-tag"><span>TYPOGRAPHY &amp; SPACING</span></div>
+                <table class="kv-table">
+                  <tr><th>heading_font</th><td>${esc(t.heading_font)}</td></tr>
+                  <tr><th>body_font</th><td>${esc(t.body_font)}</td></tr>
+                  <tr><th>mono_font</th><td>${esc(t.mono_font || "-")}</td></tr>
+                  <tr><th>sizes (title / h2 / body / cap)</th><td>${t.title_size} / ${t.heading_size} / ${t.body_size} / ${t.caption_size} px</td></tr>
+                  <tr><th>margin (x / y) · gutter · radius</th><td>${s.margin_x} / ${s.margin_y} · ${s.gutter} · ${s.radius} px</td></tr>
+                </table>
+              </div>
+              <div>
+                <div class="section-tag"><span>GUIDELINES</span></div>
+                <div style="padding:12px;border:1px solid var(--line);background:var(--bg-surface);white-space:pre-wrap;line-height:1.65;">${esc(b.guidelines || "(ガイドライン未設定)")}</div>
+              </div>
+            </div>
+          `;
+          return;
+        }
+        if (d.kind === "layout") {
+          const l = d.layout;
+          const slots = d.slots || [];
+          container.innerHTML = `
+            <div class="home-header">
+              <div>
+                <div class="home-kicker">WIREFRAME LAYOUT // ${esc(l.page_type.toUpperCase())} ${l.page_rhythm ? `· ${esc(l.page_rhythm.toUpperCase())}` : ""}</div>
+                <h1 class="home-heading">${esc(l.name)}</h1>
+                <div class="home-meta-line">
+                  <span>ID <b>${esc(l.id)}</b></span>
+                  ${d.kit ? `<span>KIT <button type="button" class="link-chip" onclick="openAssetDetail('kit','${esc(d.kit.id)}')">${esc(d.kit.name)}</button></span>` : ""}
+                  <span><b>${pad2(slots.length)}</b> BOUNDS SLOTS</span>
+                </div>
+              </div>
+              <div class="home-tools">
+                <button type="button" class="plain sm" onclick="openAssetList('layouts')">← LAYOUTS LIST</button>
+              </div>
+            </div>
+            <div class="detail-two-col">
+              <div class="reticle-box">
+                <div class="asset-thumb">${sanitizeSvgForDom(l.svg_content)}</div>
+              </div>
+              <div>
+                <div class="section-tag"><span>DATA-PPTX-BOUNDS SLOTS</span><span>${pad2(slots.length)}</span></div>
+                <table class="kv-table">
+                  <tr><th>PLACEHOLDER</th><th>X, Y</th><th>W × H</th></tr>
+                  ${slots.map((s) => `
+                    <tr>
+                      <td><b>${esc(s.placeholder)}</b></td>
+                      <td>${Math.round(s.x)}, ${Math.round(s.y)}</td>
+                      <td>${Math.round(s.width)} × ${Math.round(s.height)}</td>
+                    </tr>
+                  `).join("") || `<tr><td colspan="3" class="muted">NO SLOTS DECLARED</td></tr>`}
+                </table>
+              </div>
+            </div>
+          `;
+          return;
+        }
+      }
+
+      if (kind === "kits") {
+        const kits = state.designAssets.kits || [];
+        container.innerHTML = `
+          <div class="home-header">
+            <div>
+              <div class="home-kicker">DESIGN SYSTEM // BUNDLED + LOCAL SQLITE</div>
+              <h1 class="home-heading">DESIGN KITS</h1>
+              <div class="home-meta-line"><span><b>${pad2(kits.length)}</b> KITS</span></div>
+            </div>
+          </div>
+          <div class="asset-grid">
+            ${kits.map((k) => `
+              <button type="button" class="asset-card" onclick="openAssetDetail('kit','${esc(k.id)}')">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <span class="pill-tag">${esc(k.source_kind)}</span>
+                  <span class="mono muted">${k.is_builtin ? "BUILTIN" : "USER"}</span>
+                </div>
+                <div style="font-size:17px;font-weight:700;">${esc(k.name)}</div>
+                <div class="muted" style="font-size:12px;">${esc(k.description || k.source_ref || k.id)}</div>
+              </button>
+            `).join("")}
+          </div>
+        `;
+      } else if (kind === "brands") {
+        const brands = state.designAssets.brands || [];
+        container.innerHTML = `
+          <div class="home-header">
+            <div>
+              <div class="home-kicker">DESIGN SYSTEM // VISUAL SPEC_LOCK</div>
+              <h1 class="home-heading">BRANDS</h1>
+              <div class="home-meta-line"><span><b>${pad2(brands.length)}</b> BRANDS</span></div>
+            </div>
+          </div>
+          <div class="asset-grid">
+            ${brands.map((b) => renderBrandCardHtml(b)).join("")}
+          </div>
+        `;
+      } else {
+        const all = state.designAssets.layouts || [];
+        const types = ["all", "cover", "toc", "section", "content", "ending"];
+        const filtered = pageType === "all" ? all : all.filter((l) => l.page_type === pageType);
+        container.innerHTML = `
+          <div class="home-header">
+            <div>
+              <div class="home-kicker">DESIGN SYSTEM // COLORLESS WIREFRAMES</div>
+              <h1 class="home-heading">LAYOUT CATALOG</h1>
+              <div class="home-meta-line"><span><b>${pad2(filtered.length)}</b> / ${pad2(all.length)} LAYOUTS</span></div>
+            </div>
+            <div class="home-tools">
+              ${types.map((pt) => `<button type="button" class="plain sm" aria-pressed="${pt === pageType}" onclick="setLayoutPageTypeFilter('${pt}')">${pt.toUpperCase()}</button>`).join("")}
+            </div>
+          </div>
+          <div class="asset-grid">
+            ${filtered.map((l) => renderLayoutCardHtml(l)).join("")}
+          </div>
+        `;
+      }
+    }
+
+    function setLayoutPageTypeFilter(pt) {
+      state.assetRoute.pageType = pt;
+      renderAssetView();
+    }
+
+    function renderBrandCardHtml(b) {
+      const c = b.tokens.colors;
+      return `
+        <button type="button" class="asset-card" onclick="openAssetDetail('brand','${esc(b.id)}')">
+          <div class="swatch-strip">
+            <span style="background:${esc(c.bg)};"></span>
+            <span style="background:${esc(c.surface)};"></span>
+            <span style="background:${esc(c.primary)};"></span>
+            <span style="background:${esc(c.accent)};"></span>
+            <span style="background:${esc(c.muted)};"></span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span style="font-size:16px;font-weight:700;">${esc(b.name)}</span>
+            <span class="mono muted">${b.is_builtin ? "BUILTIN" : "USER"}</span>
+          </div>
+          <div class="mono muted" style="font-size:11px;">${esc(b.id)}</div>
+        </button>
+      `;
+    }
+
+    function renderLayoutCardHtml(l) {
+      return `
+        <button type="button" class="asset-card" onclick="openAssetDetail('layout','${esc(l.id)}')">
+          <div class="asset-thumb">${sanitizeSvgForDom(l.svg_content)}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="pill-tag">${esc(l.page_type)}</span>
+            <span class="mono muted">${esc(l.page_rhythm || "-")}</span>
+          </div>
+          <div style="font-size:15px;font-weight:700;">${esc(l.name)}</div>
+          <div class="mono muted" style="font-size:10.5px;">${esc(l.id)}</div>
+        </button>
+      `;
+    }
+
     function renderAll() {
       const isHome = state.view === "home";
+      const isStudio = state.view === "studio";
+      const isAssets = state.view === "assets";
       $("homeView").classList.toggle("active", isHome);
-      $("studioView").classList.toggle("active", !isHome);
+      $("studioView").classList.toggle("active", isStudio);
+      $("assetView").classList.toggle("active", isAssets);
 
-      $("studioCrumb").style.display = isHome ? "none" : "inline";
-      $("backToHomeBtn").style.display = isHome ? "none" : "inline-flex";
-      $("projectSelect").style.display = isHome ? "none" : "inline-block";
-      $("designSpecBtn").style.display = isHome ? "none" : "inline-flex";
-      $("exportBtn").style.display = isHome ? "none" : "inline-flex";
+      document.querySelectorAll(".nav-tab").forEach((btn) => {
+        const nav = btn.dataset.nav;
+        const active =
+          (nav === "home" && (isHome || isStudio)) ||
+          (isAssets && state.assetRoute.kind === nav);
+        btn.setAttribute("aria-pressed", String(active));
+      });
+
+      $("studioCrumb").style.display = isStudio ? "inline" : "none";
+      $("backToHomeBtn").style.display = isStudio ? "inline-flex" : "none";
+      $("projectSelect").style.display = isStudio ? "inline-block" : "none";
+      $("designSpecBtn").style.display = isStudio ? "inline-flex" : "none";
+      $("exportBtn").style.display = isStudio ? "inline-flex" : "none";
+
+      const brandBtn = $("projectBrandLink");
+      const brandId = isStudio ? state.activeDetail?.project?.brand_id : null;
+      if (brandId) {
+        brandBtn.style.display = "inline-flex";
+        brandBtn.textContent = `BRAND: ${brandId}`;
+        brandBtn.onclick = () => openAssetDetail("brand", brandId);
+      } else {
+        brandBtn.style.display = "none";
+      }
 
       renderProjectSelect();
       if (isHome) {
         renderHome();
-      } else {
+      } else if (isStudio) {
         renderSlideList();
         renderStage();
         renderInspector();
+      } else {
+        renderAssetView();
       }
     }
 
     // Bindings
     $("homeLogoBtn").onclick = openHome;
     $("backToHomeBtn").onclick = openHome;
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      btn.onclick = () => {
+        const nav = btn.dataset.nav;
+        if (nav === "home") openHome();
+        else openAssetList(nav);
+      };
+    });
 
     $("syncBtn").onclick = async () => {
       try {
@@ -1649,18 +2046,25 @@
       if (e.key === "ArrowRight" || e.key === "ArrowDown") $("nextSlideBtn").click();
     });
 
+    async function syncFromHash() {
+      const h = location.hash || "#/";
+      let m = h.match(/^#\/projects\/([^/]+)$/);
+      if (m) return openProject(decodeURIComponent(m[1]));
+      m = h.match(/^#\/(kits|brands|layouts)\/([^/]+)$/);
+      if (m) return openAssetDetail(m[1], decodeURIComponent(m[2]));
+      m = h.match(/^#\/(kits|brands|layouts)$/);
+      if (m) return openAssetList(m[1]);
+      return openHome();
+    }
+
     window.addEventListener("hashchange", () => {
-      const m = location.hash.match(/^#\/projects\/([^/]+)$/);
-      if (m) openProject(decodeURIComponent(m[1]));
-      else openHome();
+      syncFromHash();
     });
 
     // Boot
     (async () => {
       await loadProjects();
-      const m = location.hash.match(/^#\/projects\/([^/]+)$/);
-      if (m) await openProject(decodeURIComponent(m[1]));
-      else renderAll();
+      await syncFromHash();
     })();
   </script>
 </body>

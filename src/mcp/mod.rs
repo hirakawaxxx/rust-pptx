@@ -32,9 +32,11 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::assets;
+use crate::pptx::import_kit::import_pptx_kit_from_path;
 use crate::store::{
-    CreateProjectInput, ExportRecord, PageRhythm, Project, Slide, SlideRevision, SlideWithRevision,
-    Store, UpsertSlideInput,
+    BrandTokens, CreateProjectInput, ExportRecord, KitSourceKind, LayoutPageType, LayoutSlot,
+    PageRhythm, Project, SaveBrandInput, SaveKitInput, SaveLayoutInput, Slide, SlideRevision,
+    SlideWithRevision, Store, UpsertSlideInput, extract_layout_slots,
 };
 use crate::svg::{
     ValidationReport, load_system_fontdb, render_svg_to_png_with_fontdb, validate_svg,
@@ -96,6 +98,9 @@ pub struct CreateProjectParams {
     pub canvas_format: Option<String>,
     /// Optional design specification markdown produced by Strategist.
     pub design_spec: Option<String>,
+    /// Optional reusable Brand ID (e.g. `builtin:editorial-light` or a saved brand UUID).
+    #[serde(default)]
+    pub brand_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -104,6 +109,7 @@ pub struct CreateProjectResponse {
     pub name: String,
     pub canvas_format: String,
     pub project_dir: Option<String>,
+    pub brand_id: Option<String>,
     pub created_at: String,
 }
 
@@ -113,6 +119,7 @@ pub struct ProjectSummary {
     pub name: String,
     pub canvas_format: String,
     pub project_dir: Option<String>,
+    pub brand_id: Option<String>,
     pub updated_at: String,
 }
 
@@ -132,6 +139,9 @@ pub struct UpsertSlideParams {
     /// Optional page density rhythm (`anchor`, `dense`, or `breathing`).
     #[serde(default)]
     pub page_rhythm: Option<PageRhythm>,
+    /// Optional wireframe Layout ID referenced for this slide (e.g. `builtin:content-kpi-hero`).
+    #[serde(default)]
+    pub layout_id: Option<String>,
     /// SVG XML content for the slide.
     pub svg_content: String,
     /// Optional speaker notes text.
@@ -147,6 +157,7 @@ pub struct UpsertSlideResponse {
     pub page_index: i64,
     pub title: Option<String>,
     pub page_rhythm: Option<PageRhythm>,
+    pub layout_id: Option<String>,
     pub revision_id: String,
     pub revision_no: i64,
     pub valid: bool,
@@ -170,6 +181,7 @@ pub struct GetSlideResponse {
     pub page_index: i64,
     pub title: Option<String>,
     pub page_rhythm: Option<PageRhythm>,
+    pub layout_id: Option<String>,
     pub revision_id: String,
     pub revision_no: i64,
     pub svg_content: String,
@@ -210,6 +222,192 @@ pub struct ExportPptxResponse {
     pub output_path: String,
     pub slide_count: i64,
     pub exported_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DesignAssetKind {
+    Kit,
+    Brand,
+    Layout,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ListDesignAssetsParams {
+    /// Optional asset kind filter (`kit`, `brand`, or `layout`). Omit to list all kinds.
+    #[serde(default)]
+    pub kind: Option<DesignAssetKind>,
+    /// Optional Kit ID to filter brands and layouts belonging to that kit.
+    #[serde(default)]
+    pub kit_id: Option<String>,
+    /// Optional page type filter for layouts (`cover`, `toc`, `section`, `content`, `ending`).
+    #[serde(default)]
+    pub page_type: Option<LayoutPageType>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct KitSummaryItem {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub source_kind: KitSourceKind,
+    pub source_ref: Option<String>,
+    pub is_builtin: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct BrandSummaryItem {
+    pub id: String,
+    pub kit_id: Option<String>,
+    pub name: String,
+    pub primary_color: String,
+    pub accent_color: String,
+    pub bg_color: String,
+    pub is_builtin: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LayoutSummaryItem {
+    pub id: String,
+    pub kit_id: Option<String>,
+    pub name: String,
+    pub page_type: LayoutPageType,
+    pub page_rhythm: Option<PageRhythm>,
+    pub is_builtin: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ListDesignAssetsResponse {
+    pub kits: Vec<KitSummaryItem>,
+    pub brands: Vec<BrandSummaryItem>,
+    pub layouts: Vec<LayoutSummaryItem>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct GetDesignAssetParams {
+    /// Asset kind (`kit`, `brand`, or `layout`).
+    pub kind: DesignAssetKind,
+    /// Asset ID (e.g. `builtin:editorial-light`, `builtin:content-kpi-hero`, or UUID).
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LayoutSlotDto {
+    pub placeholder: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl From<LayoutSlot> for LayoutSlotDto {
+    fn from(s: LayoutSlot) -> Self {
+        Self {
+            placeholder: s.placeholder,
+            x: s.x,
+            y: s.y,
+            width: s.width,
+            height: s.height,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GetDesignAssetResponse {
+    pub kind: DesignAssetKind,
+    pub id: String,
+    pub name: String,
+    pub is_builtin: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kit_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<KitSourceKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<BrandTokens>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guidelines: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_type: Option<LayoutPageType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_rhythm: Option<PageRhythm>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub svg_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<LayoutSlotDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brands: Vec<BrandSummaryItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<LayoutSummaryItem>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SaveDesignAssetParams {
+    /// Asset kind (`kit`, `brand`, or `layout`).
+    pub kind: DesignAssetKind,
+    /// Optional existing user asset ID to update (omit to create new; `builtin:*` IDs are rejected).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Display name for the asset.
+    pub name: String,
+    /// Optional Kit ID to attach a brand or layout to.
+    #[serde(default)]
+    pub kit_id: Option<String>,
+    /// Kit description (for `kind = "kit"`).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Kit source kind (`pptx`, `images`, or `manual`; default `manual` for `kind = "kit"`).
+    #[serde(default)]
+    pub source_kind: Option<KitSourceKind>,
+    /// Optional source file/folder reference (for `kind = "kit"`).
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    /// Structured Brand tokens (required when `kind = "brand"`).
+    #[serde(default)]
+    pub tokens: Option<BrandTokens>,
+    /// Short aesthetic guidelines / anti-slop rules (for `kind = "brand"`).
+    #[serde(default)]
+    pub guidelines: Option<String>,
+    /// Layout page type (`cover`, `toc`, `section`, `content`, `ending`; required when `kind = "layout"`).
+    #[serde(default)]
+    pub page_type: Option<LayoutPageType>,
+    /// Optional recommended `page_rhythm` (for `kind = "layout"`).
+    #[serde(default)]
+    pub page_rhythm: Option<PageRhythm>,
+    /// Colorless wireframe SVG with `data-pptx-bounds` slots (required when `kind = "layout"`).
+    #[serde(default)]
+    pub svg_content: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SaveDesignAssetResponse {
+    pub kind: DesignAssetKind,
+    pub id: String,
+    pub name: String,
+    pub kit_id: Option<String>,
+    pub slot_count: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ImportPptxKitParams {
+    /// Local path to an existing `.pptx` file to extract Brand + wireframe Layouts from.
+    pub pptx_path: String,
+    /// Display name for the created Design Kit.
+    pub name: String,
+    /// Maximum number of slide layouts to extract (default: 10, max: 30).
+    #[serde(default)]
+    pub max_layouts: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ImportPptxKitResponse {
+    pub kit_id: String,
+    pub brand_id: String,
+    pub layout_ids: Vec<String>,
+    pub layout_count: usize,
 }
 
 fn lock_store(state: &AppState) -> Result<std::sync::MutexGuard<'_, Store>, McpError> {
@@ -256,12 +454,24 @@ impl RustPptxServer {
         Parameters(params): Parameters<CreateProjectParams>,
     ) -> Result<Json<CreateProjectResponse>, McpError> {
         let store = lock_store(&self.state)?;
+        if let Some(ref brand_id) = params.brand_id
+            && store
+                .get_brand(brand_id)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .is_none()
+        {
+            return Err(McpError::invalid_params(
+                format!("brand not found: {brand_id}"),
+                None,
+            ));
+        }
         let project: Project = store
             .create_project(CreateProjectInput {
                 name: params.name,
                 project_dir: params.project_dir,
                 canvas_format: params.canvas_format.unwrap_or_else(|| "16:9".to_string()),
                 design_spec: params.design_spec,
+                brand_id: params.brand_id,
             })
             .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
 
@@ -270,6 +480,7 @@ impl RustPptxServer {
             name: project.name,
             canvas_format: project.canvas_format,
             project_dir: project.project_dir,
+            brand_id: project.brand_id,
             created_at: project.created_at,
         }))
     }
@@ -292,6 +503,7 @@ impl RustPptxServer {
                     name: p.name,
                     canvas_format: p.canvas_format,
                     project_dir: p.project_dir,
+                    brand_id: p.brand_id,
                     updated_at: p.updated_at,
                 })
                 .collect(),
@@ -318,12 +530,25 @@ impl RustPptxServer {
         };
 
         let mut store = lock_store(&self.state)?;
+        if let Some(ref layout_id) = params.layout_id
+            && store
+                .get_layout(layout_id)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .is_none()
+        {
+            return Err(McpError::invalid_params(
+                format!("layout not found: {layout_id}"),
+                None,
+            ));
+        }
+        let svg_for_brand_check = params.svg_content.clone();
         let SlideWithRevision { slide, revision } = store
             .upsert_slide(UpsertSlideInput {
                 project_id: params.project_id,
                 page_index: params.page_index,
                 title: params.title,
                 page_rhythm: params.page_rhythm,
+                layout_id: params.layout_id,
                 svg_content: params.svg_content,
                 speaker_notes: params.speaker_notes,
                 validation_status,
@@ -343,13 +568,37 @@ impl RustPptxServer {
             .map(|warn| format!("[{}] {}", warn.code, warn.message))
             .collect();
 
-        if slide.page_rhythm == Some(PageRhythm::Dense)
-            && let Ok(all_slides) = store.list_slides(&slide.project_id)
-            && has_three_consecutive_dense(&all_slides, slide.page_index)
+        if let Ok(all_slides) = store.list_slides(&slide.project_id) {
+            if slide.page_rhythm == Some(PageRhythm::Dense)
+                && has_three_consecutive_dense(&all_slides, slide.page_index)
+            {
+                warning_messages.push(
+                    "[consecutive_dense_slides] 3 or more consecutive 'dense' slides detected; consider inserting a 'breathing' slide for pacing".to_string(),
+                );
+            }
+            if let Some(ref lid) = slide.layout_id
+                && has_three_consecutive_same_layout(&all_slides, slide.page_index, lid)
+            {
+                warning_messages.push(format!(
+                    "[consecutive_same_layout] 3 or more consecutive slides reuse layout '{lid}'; vary page structure to avoid monotony"
+                ));
+            }
+        }
+
+        if let Ok(Some(project)) = store.get_project(&slide.project_id)
+            && let Some(ref brand_id) = project.brand_id
+            && let Ok(Some(brand)) = store.get_brand(brand_id)
         {
-            warning_messages.push(
-                "[consecutive_dense_slides] 3 or more consecutive 'dense' slides detected; consider inserting a 'breathing' slide for pacing".to_string(),
+            let drift = count_off_palette_hex_colors(
+                &svg_for_brand_check,
+                &brand.tokens.colors.normalized_hex_palette(),
             );
+            if drift >= 3 {
+                warning_messages.push(format!(
+                    "[brand_palette_drift] found {drift} hex colors outside brand '{}' palette; stick to brand tokens for visual cohesion",
+                    brand.name
+                ));
+            }
         }
 
         Ok(Json(UpsertSlideResponse {
@@ -358,6 +607,7 @@ impl RustPptxServer {
             page_index: slide.page_index,
             title: slide.title,
             page_rhythm: slide.page_rhythm,
+            layout_id: slide.layout_id,
             revision_id: revision.id,
             revision_no: revision.revision_no,
             valid: report.valid,
@@ -476,6 +726,378 @@ impl RustPptxServer {
             exported_at: record.exported_at,
         }))
     }
+
+    #[tool(
+        name = "list_design_assets",
+        description = "List built-in and saved Design Kits, Brands (color/typography tokens), and colorless wireframe Layouts."
+    )]
+    fn list_design_assets(
+        &self,
+        Parameters(params): Parameters<ListDesignAssetsParams>,
+    ) -> Result<Json<ListDesignAssetsResponse>, McpError> {
+        let store = lock_store(&self.state)?;
+        let kits = if matches!(params.kind, None | Some(DesignAssetKind::Kit)) {
+            store
+                .list_kits()
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .into_iter()
+                .map(|k| KitSummaryItem {
+                    id: k.id,
+                    name: k.name,
+                    description: k.description,
+                    source_kind: k.source_kind,
+                    source_ref: k.source_ref,
+                    is_builtin: k.is_builtin,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let brands = if matches!(params.kind, None | Some(DesignAssetKind::Brand)) {
+            store
+                .list_brands(params.kit_id.as_deref())
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .into_iter()
+                .map(|b| BrandSummaryItem {
+                    id: b.id,
+                    kit_id: b.kit_id,
+                    name: b.name,
+                    primary_color: b.tokens.colors.primary,
+                    accent_color: b.tokens.colors.accent,
+                    bg_color: b.tokens.colors.bg,
+                    is_builtin: b.is_builtin,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let layouts = if matches!(params.kind, None | Some(DesignAssetKind::Layout)) {
+            store
+                .list_layouts(params.kit_id.as_deref(), params.page_type)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .into_iter()
+                .map(|l| LayoutSummaryItem {
+                    id: l.id,
+                    kit_id: l.kit_id,
+                    name: l.name,
+                    page_type: l.page_type,
+                    page_rhythm: l.page_rhythm,
+                    is_builtin: l.is_builtin,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        Ok(Json(ListDesignAssetsResponse {
+            kits,
+            brands,
+            layouts,
+        }))
+    }
+
+    #[tool(
+        name = "get_design_asset",
+        description = "Fetch full details of a Kit (including child brands/layouts), Brand (tokens + guidelines), or Layout (wireframe SVG + data-pptx-bounds slots)."
+    )]
+    fn get_design_asset(
+        &self,
+        Parameters(params): Parameters<GetDesignAssetParams>,
+    ) -> Result<Json<GetDesignAssetResponse>, McpError> {
+        let store = lock_store(&self.state)?;
+        match params.kind {
+            DesignAssetKind::Kit => {
+                let kit = store
+                    .get_kit(&params.id)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .ok_or_else(|| {
+                        McpError::invalid_params(format!("kit not found: {}", params.id), None)
+                    })?;
+                let brands = store
+                    .list_brands(Some(&kit.id))
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .into_iter()
+                    .map(|b| BrandSummaryItem {
+                        id: b.id,
+                        kit_id: b.kit_id,
+                        name: b.name,
+                        primary_color: b.tokens.colors.primary,
+                        accent_color: b.tokens.colors.accent,
+                        bg_color: b.tokens.colors.bg,
+                        is_builtin: b.is_builtin,
+                    })
+                    .collect();
+                let layouts = store
+                    .list_layouts(Some(&kit.id), None)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .into_iter()
+                    .map(|l| LayoutSummaryItem {
+                        id: l.id,
+                        kit_id: l.kit_id,
+                        name: l.name,
+                        page_type: l.page_type,
+                        page_rhythm: l.page_rhythm,
+                        is_builtin: l.is_builtin,
+                    })
+                    .collect();
+                Ok(Json(GetDesignAssetResponse {
+                    kind: DesignAssetKind::Kit,
+                    id: kit.id,
+                    name: kit.name,
+                    is_builtin: kit.is_builtin,
+                    kit_id: None,
+                    description: kit.description,
+                    source_kind: Some(kit.source_kind),
+                    source_ref: kit.source_ref,
+                    tokens: None,
+                    guidelines: None,
+                    page_type: None,
+                    page_rhythm: None,
+                    svg_content: None,
+                    slots: Vec::new(),
+                    brands,
+                    layouts,
+                }))
+            }
+            DesignAssetKind::Brand => {
+                let brand = store
+                    .get_brand(&params.id)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .ok_or_else(|| {
+                        McpError::invalid_params(format!("brand not found: {}", params.id), None)
+                    })?;
+                Ok(Json(GetDesignAssetResponse {
+                    kind: DesignAssetKind::Brand,
+                    id: brand.id,
+                    name: brand.name,
+                    is_builtin: brand.is_builtin,
+                    kit_id: brand.kit_id,
+                    description: None,
+                    source_kind: None,
+                    source_ref: None,
+                    tokens: Some(brand.tokens),
+                    guidelines: brand.guidelines,
+                    page_type: None,
+                    page_rhythm: None,
+                    svg_content: None,
+                    slots: Vec::new(),
+                    brands: Vec::new(),
+                    layouts: Vec::new(),
+                }))
+            }
+            DesignAssetKind::Layout => {
+                let layout = store
+                    .get_layout(&params.id)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .ok_or_else(|| {
+                        McpError::invalid_params(format!("layout not found: {}", params.id), None)
+                    })?;
+                let slots = extract_layout_slots(&layout.svg_content)
+                    .into_iter()
+                    .map(LayoutSlotDto::from)
+                    .collect();
+                Ok(Json(GetDesignAssetResponse {
+                    kind: DesignAssetKind::Layout,
+                    id: layout.id,
+                    name: layout.name,
+                    is_builtin: layout.is_builtin,
+                    kit_id: layout.kit_id,
+                    description: None,
+                    source_kind: None,
+                    source_ref: None,
+                    tokens: None,
+                    guidelines: None,
+                    page_type: Some(layout.page_type),
+                    page_rhythm: layout.page_rhythm,
+                    svg_content: Some(layout.svg_content),
+                    slots,
+                    brands: Vec::new(),
+                    layouts: Vec::new(),
+                }))
+            }
+        }
+    }
+
+    #[tool(
+        name = "save_design_asset",
+        description = "Create or update a user-defined Design Kit, Brand, or wireframe Layout in local SQLite (built-in assets are read-only)."
+    )]
+    fn save_design_asset(
+        &self,
+        Parameters(params): Parameters<SaveDesignAssetParams>,
+    ) -> Result<Json<SaveDesignAssetResponse>, McpError> {
+        let store = lock_store(&self.state)?;
+        match params.kind {
+            DesignAssetKind::Kit => {
+                let kit = store
+                    .save_kit(SaveKitInput {
+                        id: params.id,
+                        name: params.name,
+                        description: params.description,
+                        source_kind: params.source_kind.unwrap_or(KitSourceKind::Manual),
+                        source_ref: params.source_ref,
+                    })
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Ok(Json(SaveDesignAssetResponse {
+                    kind: DesignAssetKind::Kit,
+                    id: kit.id,
+                    name: kit.name,
+                    kit_id: None,
+                    slot_count: None,
+                }))
+            }
+            DesignAssetKind::Brand => {
+                let tokens = params.tokens.ok_or_else(|| {
+                    McpError::invalid_params("tokens is required when kind=brand", None)
+                })?;
+                let brand = store
+                    .save_brand(SaveBrandInput {
+                        id: params.id,
+                        kit_id: params.kit_id,
+                        name: params.name,
+                        tokens,
+                        guidelines: params.guidelines,
+                    })
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Ok(Json(SaveDesignAssetResponse {
+                    kind: DesignAssetKind::Brand,
+                    id: brand.id,
+                    name: brand.name,
+                    kit_id: brand.kit_id,
+                    slot_count: None,
+                }))
+            }
+            DesignAssetKind::Layout => {
+                let page_type = params.page_type.ok_or_else(|| {
+                    McpError::invalid_params("page_type is required when kind=layout", None)
+                })?;
+                let svg_content = params.svg_content.ok_or_else(|| {
+                    McpError::invalid_params("svg_content is required when kind=layout", None)
+                })?;
+                let report = validate_svg(&svg_content);
+                if !report.valid {
+                    let msg = report
+                        .errors
+                        .into_iter()
+                        .map(|e| format!("[{}] {}", e.code, e.message))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    return Err(McpError::invalid_params(
+                        format!("layout svg_content failed validation: {msg}"),
+                        None,
+                    ));
+                }
+                let slot_count = extract_layout_slots(&svg_content).len();
+                let layout = store
+                    .save_layout(SaveLayoutInput {
+                        id: params.id,
+                        kit_id: params.kit_id,
+                        name: params.name,
+                        page_type,
+                        page_rhythm: params.page_rhythm,
+                        svg_content,
+                    })
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Ok(Json(SaveDesignAssetResponse {
+                    kind: DesignAssetKind::Layout,
+                    id: layout.id,
+                    name: layout.name,
+                    kit_id: layout.kit_id,
+                    slot_count: Some(slot_count),
+                }))
+            }
+        }
+    }
+
+    #[tool(
+        name = "import_pptx_kit",
+        description = "Extract a reusable Design Kit (1 Brand from theme1.xml + N colorless wireframe Layouts from slide bounding boxes) from an existing local .pptx file."
+    )]
+    async fn import_pptx_kit(
+        &self,
+        Parameters(params): Parameters<ImportPptxKitParams>,
+    ) -> Result<Json<ImportPptxKitResponse>, McpError> {
+        let state = Arc::clone(&self.state);
+        let imported = tokio::task::spawn_blocking(move || {
+            let store = lock_store(&state)?;
+            import_pptx_kit_from_path(
+                &store,
+                Path::new(&params.pptx_path),
+                &params.name,
+                params.max_layouts.unwrap_or(10),
+            )
+            .map_err(|e| McpError::invalid_params(format!("PPTX kit import failed: {e}"), None))
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("import task failed: {e}"), None))??;
+
+        let layout_ids: Vec<String> = imported.layouts.into_iter().map(|l| l.id).collect();
+        let layout_count = layout_ids.len();
+        Ok(Json(ImportPptxKitResponse {
+            kit_id: imported.kit.id,
+            brand_id: imported.brand.id,
+            layout_ids,
+            layout_count,
+        }))
+    }
+}
+
+fn has_three_consecutive_same_layout(
+    slides: &[SlideWithRevision],
+    target_page: i64,
+    layout_id: &str,
+) -> bool {
+    let mut run = 0usize;
+    let mut prev_page: Option<i64> = None;
+    let mut includes_target = false;
+    for item in slides {
+        let is_contiguous = prev_page.is_none_or(|p| item.slide.page_index == p + 1);
+        if item.slide.layout_id.as_deref() == Some(layout_id) {
+            if !is_contiguous {
+                run = 0;
+                includes_target = false;
+            }
+            run += 1;
+            if item.slide.page_index == target_page {
+                includes_target = true;
+            }
+            if run >= 3 && includes_target {
+                return true;
+            }
+        } else {
+            run = 0;
+            includes_target = false;
+        }
+        prev_page = Some(item.slide.page_index);
+    }
+    false
+}
+
+fn count_off_palette_hex_colors(svg: &str, palette: &[String]) -> usize {
+    let Ok(doc) = roxmltree::Document::parse(svg) else {
+        return 0;
+    };
+    let mut off_palette = std::collections::BTreeSet::new();
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        for attr_name in ["fill", "stroke", "stop-color"] {
+            let Some(val) = node.attribute(attr_name) else {
+                continue;
+            };
+            let trimmed = val.trim();
+            if trimmed.len() == 7
+                && trimmed.starts_with('#')
+                && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit())
+            {
+                let upper = trimmed.to_ascii_uppercase();
+                if !palette.contains(&upper) {
+                    off_palette.insert(upper);
+                }
+            }
+        }
+    }
+    off_palette.len()
 }
 
 fn has_three_consecutive_dense(slides: &[SlideWithRevision], target_page: i64) -> bool {
@@ -512,6 +1134,7 @@ fn build_get_slide_response(slide: Slide, revision: SlideRevision) -> GetSlideRe
         page_index: slide.page_index,
         title: slide.title,
         page_rhythm: slide.page_rhythm,
+        layout_id: slide.layout_id,
         revision_id: revision.id,
         revision_no: revision.revision_no,
         svg_content: revision.svg_content,
