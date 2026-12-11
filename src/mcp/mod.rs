@@ -1770,7 +1770,11 @@ mod tests {
             .expect("project_id")
             .to_string();
 
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect x="0" y="0" width="1280" height="720" fill="#0F172A"/><circle cx="640" cy="360" r="100" fill="#38BDF8"/></svg>"##;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+            <rect x="0" y="0" width="1280" height="720" fill="#0F172A"/>
+            <circle cx="640" cy="360" r="100" fill="#38BDF8"/>
+            <text x="80" y="88" font-size="32" fill="#FFFFFF">速い。軽い。安い。</text>
+        </svg>"##;
         let (status, upserted) = post_mcp(
             &app,
             json!({
@@ -1794,6 +1798,15 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "upsert_slide: {upserted}");
         assert_eq!(upserted["result"]["structuredContent"]["valid"], true);
         assert_eq!(upserted["result"]["structuredContent"]["revision_no"], 1);
+        assert!(
+            upserted["result"]["structuredContent"]["validation_warnings"]
+                .as_array()
+                .expect("validation_warnings")
+                .iter()
+                .any(|warning| warning
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("[ai_copy_fragment]")))
+        );
 
         let (status, fetched) = post_mcp(
             &app,

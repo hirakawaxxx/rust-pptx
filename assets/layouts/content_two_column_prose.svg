@@ -1,24 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
   <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
   <g data-pptx-placeholder="title" data-pptx-bounds="64 48 1152 64">
-    <text x="64" y="92" font-family="sans-serif" font-size="30" font-weight="700" fill="#18181B">Two Contrasting Perspectives Without Box Clutter</text>
+    <text x="64" y="92" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="30" font-weight="700" fill="#18181B">Two Contrasting Perspectives Without Box Clutter</text>
   </g>
   <line x1="64" y1="128" x2="1216" y2="128" stroke="#E4E4E7" stroke-width="1"/>
   <g data-pptx-placeholder="left_column" data-pptx-bounds="64 176 536 440">
     <line x1="64" y1="176" x2="600" y2="176" stroke="#18181B" stroke-width="3"/>
-    <text x="64" y="220" font-family="sans-serif" font-size="13" font-weight="700" fill="#71717A" letter-spacing="1">CURRENT STATE</text>
-    <text x="64" y="264" font-family="sans-serif" font-size="26" font-weight="700" fill="#18181B">Fragmented Manual Effort</text>
-    <text x="64" y="316" font-family="sans-serif" font-size="17" fill="#52525B">Explain the baseline friction with generous whitespace.</text>
-    <text x="64" y="364" font-family="sans-serif" font-size="17" fill="#52525B">Keep each column to 2-3 crisp statements at most.</text>
+    <text x="64" y="220" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="13" font-weight="700" fill="#71717A" letter-spacing="1">CURRENT STATE</text>
+    <text x="64" y="264" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="26" font-weight="700" fill="#18181B">Fragmented Manual Effort</text>
+    <text x="64" y="316" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="17" fill="#52525B">State baseline friction with clear whitespace.</text>
+    <text x="64" y="364" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="17" fill="#52525B">Keep each side to 2-3 short statements.</text>
   </g>
   <g data-pptx-placeholder="right_column" data-pptx-bounds="680 176 536 440">
     <line x1="680" y1="176" x2="1216" y2="176" stroke="#18181B" stroke-width="3"/>
-    <text x="680" y="220" font-family="sans-serif" font-size="13" font-weight="700" fill="#71717A" letter-spacing="1">TARGET STATE</text>
-    <text x="680" y="264" font-family="sans-serif" font-size="26" font-weight="700" fill="#18181B">Unified Structured Workflow</text>
-    <text x="680" y="316" font-family="sans-serif" font-size="17" fill="#52525B">Mirror the left column point-for-point for instant contrast.</text>
-    <text x="680" y="364" font-family="sans-serif" font-size="17" fill="#52525B">Avoid surrounding text with unnecessary rounded cards.</text>
+    <text x="680" y="220" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="13" font-weight="700" fill="#71717A" letter-spacing="1">TARGET STATE</text>
+    <text x="680" y="264" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="26" font-weight="700" fill="#18181B">Unified Structured Workflow</text>
+    <text x="680" y="316" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="17" fill="#52525B">Mirror the left points for instant contrast.</text>
+    <text x="680" y="364" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="17" fill="#52525B">Skip unnecessary rounded card boxes.</text>
   </g>
   <g data-pptx-placeholder="footer" data-pptx-bounds="64 660 1152 28">
-    <text x="64" y="680" font-family="sans-serif" font-size="12" fill="#71717A">Editorial breathing layout</text>
+    <text x="64" y="680" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="12" fill="#71717A">Editorial breathing layout</text>
   </g>
 </svg>

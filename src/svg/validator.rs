@@ -342,6 +342,7 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
         }
     }
 
+    super::slop::collect_slop_warnings(&doc, vb, &mut warnings);
     warnings
 }
 

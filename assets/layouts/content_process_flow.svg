@@ -1,31 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
   <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
   <g data-pptx-placeholder="title" data-pptx-bounds="64 48 1152 64">
-    <text x="64" y="92" font-family="sans-serif" font-size="30" font-weight="700" fill="#18181B">End-to-End Mechanism From Input to Outcome</text>
+    <text x="64" y="92" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="30" font-weight="700" fill="#18181B">End-to-End Mechanism From Input to Outcome</text>
   </g>
+  <line x1="64" y1="124" x2="1216" y2="124" stroke="#E4E4E7" stroke-width="1"/>
   <g data-pptx-placeholder="step_1" data-pptx-bounds="64 200 328 320">
-    <rect x="64" y="200" width="328" height="320" fill="#F4F4F5" stroke="#18181B" stroke-width="1"/>
-    <text x="88" y="244" font-family="sans-serif" font-size="14" font-weight="700" fill="#71717A">STEP 01</text>
-    <text x="88" y="288" font-family="sans-serif" font-size="24" font-weight="700" fill="#18181B">Ingest &amp; Structure</text>
-    <text x="88" y="332" font-family="sans-serif" font-size="15" fill="#52525B">Capture source signals and normalize constraints.</text>
+    <line x1="64" y1="200" x2="392" y2="200" stroke="#18181B" stroke-width="3"/>
+    <text x="64" y="244" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#52525B">STEP 01</text>
+    <text x="64" y="292" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="24" font-weight="700" fill="#18181B">Ingest &amp; Structure</text>
+    <text x="64" y="336" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">Capture source signals cleanly.</text>
   </g>
-  <line x1="404" y1="360" x2="464" y2="360" stroke="#18181B" stroke-width="2"/>
-  <polygon points="464,352 476,360 464,368" fill="#18181B"/>
+  <line x1="408" y1="284" x2="456" y2="284" stroke="#18181B" stroke-width="2"/>
+  <polygon points="456,276 468,284 456,292" fill="#18181B"/>
   <g data-pptx-placeholder="step_2" data-pptx-bounds="476 200 328 320">
-    <rect x="476" y="200" width="328" height="320" fill="#F4F4F5" stroke="#18181B" stroke-width="1"/>
-    <text x="500" y="244" font-family="sans-serif" font-size="14" font-weight="700" fill="#71717A">STEP 02</text>
-    <text x="500" y="288" font-family="sans-serif" font-size="24" font-weight="700" fill="#18181B">Transform &amp; Verify</text>
-    <text x="500" y="332" font-family="sans-serif" font-size="15" fill="#52525B">Apply deterministic rules and validate invariants.</text>
+    <line x1="476" y1="200" x2="804" y2="200" stroke="#18181B" stroke-width="3"/>
+    <text x="476" y="244" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#52525B">STEP 02</text>
+    <text x="476" y="292" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="24" font-weight="700" fill="#18181B">Transform &amp; Verify</text>
+    <text x="476" y="336" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">Run deterministic checks.</text>
   </g>
-  <line x1="816" y1="360" x2="876" y2="360" stroke="#18181B" stroke-width="2"/>
-  <polygon points="876,352 888,360 876,368" fill="#18181B"/>
+  <line x1="820" y1="284" x2="868" y2="284" stroke="#18181B" stroke-width="2"/>
+  <polygon points="868,276 880,284 868,292" fill="#18181B"/>
   <g data-pptx-placeholder="step_3" data-pptx-bounds="888 200 328 320">
-    <rect x="888" y="200" width="328" height="320" fill="#18181B"/>
-    <text x="912" y="244" font-family="sans-serif" font-size="14" font-weight="700" fill="#A1A1AA">STEP 03</text>
-    <text x="912" y="288" font-family="sans-serif" font-size="24" font-weight="700" fill="#FFFFFF">Deliver Outcome</text>
-    <text x="912" y="332" font-family="sans-serif" font-size="15" fill="#D4D4D8">Ship verifiable artifact ready for stakeholders.</text>
+    <line x1="888" y1="200" x2="1216" y2="200" stroke="#18181B" stroke-width="5"/>
+    <text x="888" y="244" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#18181B">STEP 03 · OUTCOME</text>
+    <text x="888" y="292" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="24" font-weight="700" fill="#18181B">Deliver Artifact</text>
+    <text x="888" y="336" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">Ship verified native output.</text>
   </g>
   <g data-pptx-placeholder="footer" data-pptx-bounds="64 660 1152 28">
-    <text x="64" y="680" font-family="sans-serif" font-size="12" fill="#71717A">Process overview</text>
+    <text x="64" y="680" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="12" fill="#52525B">Hairline process flow (no boxed card clutter)</text>
   </g>
 </svg>

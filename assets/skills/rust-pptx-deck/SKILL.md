@@ -30,17 +30,28 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
   - **KPI ハイライト**: 大きな数値（`font-size="48"`〜`64"`）＋ラベル＋単位カード
   - **比較テーブル / マトリクス**: `<rect>` ヘッダー行・区切り `<line>`・複数列テキスト
   - **横棒グラフ / 構成比バー**: 数値に比例した幅の `<rect>`＋データラベル
-  - **プロセス図 / フロー**: 角丸ボックス（`rx="8"`）＋矢印（`<polygon>` / `<path>`）
+  - **プロセス図 / フロー**: 各工程の見出し＋矢印（`<polygon>` / `<path>`）
   - **2x2 マトリクス / タイムライン**: 軸線（`<line>`）＋ノード（`<circle>`）＋注釈
 - キャンバス全体の情報密度と余白のバランスを保ち、カードの半分以上が空白にならないよう高さを内容に合わせる。
 - フォントは `font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif"` を推奨。
 
-## 3. 検証・視覚確認・PPTX 出力
+## 3. 検証・Anti-Slop 引き算・視覚確認・PPTX 出力
 
 1. 各スライド（`viewBox="0 0 1280 720"`）とスピーカーノートを `upsert_slide` で保存する。
-2. `valid == true`（`validation_errors` が空）かつ `validation_warnings`（`canvas_overflow`, `small_font_size`, `low_contrast`, `text_overlap`）がゼロになるよう修正する。
-3. `preview_slide` で PNG レンダリング結果を目視確認し、レイアウトの偏りや空白過多があれば調整する。
+2. `valid == true`（`validation_errors` が空）かつ `validation_warnings` が **原則ゼロ** になるよう修正する。
+   - **視覚 Anti-Slop**: `card_overload`（角丸/同サイズカード乱発を避け余白と細い罫線を使う）、`flat_hierarchy`（主役フォントを本文の 1.6 倍以上に）、`text_wall`（文字を削って `speaker_notes` へ逃がす）、`color_noise`（90% 無彩色＋アクセント 1〜2 色）、`emoji_clutter`（絵文字の代わりに内蔵 `<use href="#icon-..."/>` を使う）。
+   - **言語 Anti-Slop（`yomiyasu` スライド原則）**: `ai_copy_fragment`（「速い。軽い。安い。」「〇〇は、△△。」の標語・コピー調をやめ事実を書く）、`ai_buzzword`（`シームレス`・`シナジー`・`圧倒的`・`解像度`・`腹落ち`・`本質的`・`〜を実現することができます` 等の空疎な語を平易な事実表現へ）、`slide_pause_comma`（一目で読む見出しから間を作るだけの読点「、」を外す）。短い体言止めやラベルと値の項目は自然なスライド表現として維持する。
+   - **タイポグラフィ**: `generic_font_only`（`sans-serif` 単体任せにせず、見出し/本文は `Hiragino Sans, Noto Sans JP, sans-serif`、KPI 数字やラベルは `Helvetica Neue, JetBrains Mono` 等で意図的に使い分ける）。
+3. `preview_slide` で PNG レンダリング結果を目視確認し、**「今ある枠線・装飾・文字から最低 1 つ削れないか」** を自問する引き算修正を行ってから次ページへ進む。
 4. 全ページ完了後に `export_pptx` で `.pptx` を出力する（出力先は `.pptx` 拡張子・`..` 禁止）。ネイティブグラフを使う場合は `native_charts: true` を指定する。
+
+### 修正例
+
+| 修正前 | 修正後 |
+|---|---|
+| 比較項目を同じ角丸カードで囲む | 項目の位置を揃え、行の間を余白か薄い罫線で区切る |
+| 「新しい手順では、申請が1画面で完結」 | 「新しい手順では申請が1画面で完結」 |
+| 見出し・本文・KPI をすべて同じ書体とサイズにする | 見出しと本文のサイズに差をつけ、KPI の数字に欧文書体を指定する |
 
 ## ネイティブグラフ（PowerPoint でデータ編集可能なグラフ）
 

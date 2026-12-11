@@ -1,22 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
   <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
   <g data-pptx-placeholder="title" data-pptx-bounds="64 48 1152 64">
-    <text x="64" y="92" font-family="sans-serif" font-size="30" font-weight="700" fill="#18181B">Action-Oriented Headline Stating the Metric Takeaway</text>
+    <text x="64" y="92" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="30" font-weight="700" fill="#18181B">Action-Oriented Headline Stating the Metric Takeaway</text>
   </g>
   <line x1="64" y1="124" x2="1216" y2="124" stroke="#E4E4E7" stroke-width="1"/>
   <g data-pptx-placeholder="kpi" data-pptx-bounds="64 176 460 360">
-    <text x="64" y="216" font-family="sans-serif" font-size="14" font-weight="600" fill="#71717A" letter-spacing="1">PRIMARY METRIC LABEL</text>
-    <text x="64" y="348" font-family="sans-serif" font-size="112" font-weight="700" fill="#18181B">+42%</text>
-    <text x="64" y="408" font-family="sans-serif" font-size="18" fill="#52525B">Year-over-year growth driven by core segment expansion.</text>
+    <text x="64" y="216" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="14" font-weight="600" fill="#71717A" letter-spacing="1">PRIMARY METRIC LABEL</text>
+    <text x="64" y="348" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="112" font-weight="700" fill="#18181B">+42%</text>
+    <text x="64" y="408" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="18" fill="#52525B">YoY growth from core segment expansion.</text>
     <line x1="64" y1="452" x2="480" y2="452" stroke="#E4E4E7" stroke-width="1"/>
-    <text x="64" y="488" font-family="sans-serif" font-size="15" font-weight="700" fill="#18181B">Secondary KPI: 1.8x</text>
-    <text x="280" y="488" font-family="sans-serif" font-size="15" font-weight="700" fill="#18181B">Target: 95%</text>
+    <text x="64" y="488" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" font-weight="700" fill="#18181B">Secondary KPI: 1.8x</text>
+    <text x="280" y="488" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" font-weight="700" fill="#18181B">Target: 95%</text>
   </g>
   <g data-pptx-placeholder="visual" data-pptx-bounds="564 164 652 468">
     <rect x="564" y="164" width="652" height="468" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="1"/>
-    <text x="890" y="404" font-family="sans-serif" font-size="16" fill="#71717A" text-anchor="middle">CHART / EVIDENCE VISUAL SLOT</text>
+    <text x="890" y="404" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="16" fill="#71717A" text-anchor="middle">CHART / EVIDENCE VISUAL SLOT</text>
   </g>
   <g data-pptx-placeholder="footer" data-pptx-bounds="64 660 1152 28">
-    <text x="64" y="680" font-family="sans-serif" font-size="12" fill="#71717A">Source: Dataset / Period</text>
+    <text x="64" y="680" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="12" fill="#71717A">Source: Dataset / Period</text>
   </g>
 </svg>

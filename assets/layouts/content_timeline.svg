@@ -1,34 +1,34 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
   <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
   <g data-pptx-placeholder="title" data-pptx-bounds="64 48 1152 64">
-    <text x="64" y="92" font-family="sans-serif" font-size="30" font-weight="700" fill="#18181B">Phased Rollout Timeline Across Four Milestones</text>
+    <text x="64" y="92" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="30" font-weight="700" fill="#18181B">Phased Rollout Timeline Across Four Milestones</text>
   </g>
   <line x1="64" y1="264" x2="1216" y2="264" stroke="#18181B" stroke-width="2"/>
   <g data-pptx-placeholder="phase_1" data-pptx-bounds="64 200 264 380">
     <circle cx="80" cy="264" r="8" fill="#18181B"/>
-    <text x="64" y="232" font-family="sans-serif" font-size="14" font-weight="700" fill="#71717A">Q1 / PHASE 1</text>
-    <text x="64" y="320" font-family="sans-serif" font-size="20" font-weight="700" fill="#18181B">Foundation</text>
-    <text x="64" y="356" font-family="sans-serif" font-size="15" fill="#52525B">Establish baseline architecture and core deliverables.</text>
+    <text x="64" y="232" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#71717A">Q1 / PHASE 1</text>
+    <text x="64" y="320" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="20" font-weight="700" fill="#18181B">Foundation</text>
+    <text x="64" y="356" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">Build baseline core.</text>
   </g>
   <g data-pptx-placeholder="phase_2" data-pptx-bounds="360 200 264 380">
     <circle cx="376" cy="264" r="8" fill="#18181B"/>
-    <text x="360" y="232" font-family="sans-serif" font-size="14" font-weight="700" fill="#71717A">Q2 / PHASE 2</text>
-    <text x="360" y="320" font-family="sans-serif" font-size="20" font-weight="700" fill="#18181B">Pilot Launch</text>
-    <text x="360" y="356" font-family="sans-serif" font-size="15" fill="#52525B">Validate metrics with early adopters and refine.</text>
+    <text x="360" y="232" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#71717A">Q2 / PHASE 2</text>
+    <text x="360" y="320" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="20" font-weight="700" fill="#18181B">Pilot Launch</text>
+    <text x="360" y="356" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">Validate with pilot.</text>
   </g>
   <g data-pptx-placeholder="phase_3" data-pptx-bounds="656 200 264 380">
     <circle cx="672" cy="264" r="8" fill="#18181B"/>
-    <text x="656" y="232" font-family="sans-serif" font-size="14" font-weight="700" fill="#71717A">Q3 / PHASE 3</text>
-    <text x="656" y="320" font-family="sans-serif" font-size="20" font-weight="700" fill="#18181B">Scale Out</text>
-    <text x="656" y="356" font-family="sans-serif" font-size="15" fill="#52525B">Expand coverage and automate recurring workflows.</text>
+    <text x="656" y="232" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#71717A">Q3 / PHASE 3</text>
+    <text x="656" y="320" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="20" font-weight="700" fill="#18181B">Scale Out</text>
+    <text x="656" y="356" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">Automate workflows.</text>
   </g>
   <g data-pptx-placeholder="phase_4" data-pptx-bounds="952 200 264 380">
     <circle cx="968" cy="264" r="8" fill="#FFFFFF" stroke="#18181B" stroke-width="3"/>
-    <text x="952" y="232" font-family="sans-serif" font-size="14" font-weight="700" fill="#71717A">Q4 / PHASE 4</text>
-    <text x="952" y="320" font-family="sans-serif" font-size="20" font-weight="700" fill="#18181B">Optimization</text>
-    <text x="952" y="356" font-family="sans-serif" font-size="15" fill="#52525B">Measure ROI and institutionalize best practices.</text>
+    <text x="952" y="232" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#71717A">Q4 / PHASE 4</text>
+    <text x="952" y="320" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="20" font-weight="700" fill="#18181B">Optimization</text>
+    <text x="952" y="356" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">Measure team ROI.</text>
   </g>
   <g data-pptx-placeholder="footer" data-pptx-bounds="64 660 1152 28">
-    <text x="64" y="680" font-family="sans-serif" font-size="12" fill="#71717A">Target dates subject to milestone sign-off</text>
+    <text x="64" y="680" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="12" fill="#71717A">Target dates subject to milestone sign-off</text>
   </g>
 </svg>

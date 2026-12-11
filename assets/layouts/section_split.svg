@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
   <rect x="0" y="0" width="1280" height="720" fill="#18181B"/>
-  <g data-pptx-placeholder="eyebrow" data-pptx-bounds="64 160 280 180">
-    <text x="64" y="300" font-family="sans-serif" font-size="128" font-weight="700" fill="#3F3F46">01</text>
+  <g data-pptx-placeholder="eyebrow" data-pptx-bounds="64 160 280 220">
+    <text x="64" y="300" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="128" font-weight="700" fill="#71717A">01</text>
   </g>
   <line x1="384" y1="160" x2="384" y2="560" stroke="#3F3F46" stroke-width="1"/>
   <g data-pptx-placeholder="title" data-pptx-bounds="432 220 760 140">
-    <text x="432" y="292" font-family="sans-serif" font-size="48" font-weight="700" fill="#FFFFFF">Section Heading Title</text>
+    <text x="432" y="292" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="48" font-weight="700" fill="#FFFFFF">Section Heading Title</text>
   </g>
   <g data-pptx-placeholder="subtitle" data-pptx-bounds="432 372 720 100">
-    <text x="432" y="408" font-family="sans-serif" font-size="20" fill="#A1A1AA">A single sentence previewing what this chapter proves.</text>
+    <text x="432" y="408" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="20" fill="#A1A1AA">A single sentence previewing what this chapter proves.</text>
   </g>
 </svg>
