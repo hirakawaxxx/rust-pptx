@@ -102,7 +102,7 @@ pub fn parse_and_validate_table_group(node: Node<'_, '_>) -> Result<TableSpec, S
     })?;
 
     let font_size = parsed.font_size.unwrap_or(14.0);
-    if !font_size.is_finite() || font_size < 8.0 || font_size > 72.0 {
+    if !font_size.is_finite() || !(8.0..=72.0).contains(&font_size) {
         return Err("table font_size must be between 8 and 72".to_string());
     }
 
