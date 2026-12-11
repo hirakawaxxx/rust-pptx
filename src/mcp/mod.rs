@@ -39,7 +39,7 @@ use crate::store::{
     SlideWithRevision, Store, UpsertSlideInput, extract_layout_slots,
 };
 use crate::svg::{
-    ValidationReport, load_system_fontdb, render_svg_to_png_with_fontdb, validate_svg,
+    ValidationReport, load_system_fontdb, render_svg_to_png_with_fontdb_and_base, validate_svg,
 };
 
 const ALLOWED_LOCAL_ORIGINS: [&str; 2] = ["http://127.0.0.1:*", "http://localhost:*"];
@@ -656,7 +656,7 @@ impl RustPptxServer {
         let scale = params.scale.unwrap_or(0.5);
 
         let rendered = tokio::task::spawn_blocking(move || {
-            let svg_content = {
+            let (svg_content, project_dir) = {
                 let store = lock_store(&state)?;
                 let Some(item) = store
                     .get_slide(&project_id, page_index)
@@ -666,12 +666,22 @@ impl RustPptxServer {
                         "slide not found: project_id={project_id}, page_index={page_index}"
                     )));
                 };
-                item.revision.svg_content
+                let project_dir = store
+                    .get_project(&project_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|p| p.project_dir);
+                (item.revision.svg_content, project_dir)
             };
 
             Ok::<_, McpError>(
-                render_svg_to_png_with_fontdb(&svg_content, scale, Arc::clone(&state.fontdb))
-                    .map_err(|err| format!("failed to render PNG preview: {err}")),
+                render_svg_to_png_with_fontdb_and_base(
+                    &svg_content,
+                    scale,
+                    Arc::clone(&state.fontdb),
+                    project_dir.as_deref().map(Path::new),
+                )
+                .map_err(|err| format!("failed to render PNG preview: {err}")),
             )
         })
         .await

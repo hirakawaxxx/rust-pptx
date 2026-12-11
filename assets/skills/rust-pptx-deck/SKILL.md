@@ -66,3 +66,21 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 ## ページリズム（`page_rhythm`）
 
 `upsert_slide` 呼び出し時に任意引数 `page_rhythm`（`anchor` / `dense` / `breathing`）を付与し、デッキ全体で `dense` が 3 ページ以上連続しないよう `breathing`（余白の大きい呼吸ページ）を意図的に挟む。Web UI 上では 6 本の縦バー計器（`dense`: 6/6、`anchor`: 4/6、`breathing`: 2/6）として可視化される。
+
+## ネイティブテーブル（PowerPoint で編集可能な表）
+
+比較表やマトリクスを PowerPoint ネイティブの表（`<a:tbl>`）として出力したい場合は、`<g data-pptx-replace-with="table">` の中に `<metadata type="application/json">` とフォールバック SVG を記述する。
+
+```xml
+<g data-pptx-replace-with="table" data-x="64" data-y="160" data-width="1152" data-height="400">
+  <metadata type="application/json">
+    {"headers":["項目","案A","案B"],"rows":[["速度","高速","中"],["コスト","低","高"]],"header_bg":"#18181B","header_text":"#FFFFFF"}
+  </metadata>
+  <rect x="64" y="160" width="1152" height="400" fill="#F4F4F5"/>
+</g>
+```
+
+## 内蔵ベクターアイコン（36 種）と画像クロップ
+
+- アイコンを手描きせず `<use href="#icon-shield" x="80" y="120" width="32" height="32" stroke="#18181B" stroke-width="2"/>` で参照可能（`arrow-right`, `trending-up`, `check-circle`, `shield`, `target`, `users`, `bar-chart`, `database`, `cpu`, `cloud`, `zap`, `clock`, `sparkles` 等 36 種を内蔵）。
+- `<image>` に `preserveAspectRatio="xMidYMid slice"` を指定すると、比率の異なる写真も歪まずに `<a:srcRect>` で自動クロップされる。

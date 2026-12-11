@@ -1,9 +1,15 @@
 pub mod chart;
 pub mod preview;
+pub mod table;
 pub mod validator;
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use anyhow::Result;
-use resvg::usvg::{FontResolver, FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
+use resvg::usvg::{
+    FontResolver, FontdbResolver, ImageHrefResolver, ImageKind, Options, Resolvers, Tree,
+};
 
 pub use chart::{
     ChartBounds, ChartSeries, ChartSpec, ChartType, is_chart_marker_group, normalize_hex_color,
@@ -11,17 +17,55 @@ pub use chart::{
 };
 pub use preview::{
     RenderOptions, RenderedPng, load_system_fontdb, render_svg_to_png,
-    render_svg_to_png_with_fontdb,
+    render_svg_to_png_with_fontdb, render_svg_to_png_with_fontdb_and_base,
 };
+pub use table::{TableSpec, is_table_marker_group, parse_and_validate_table_group};
 pub use validator::{ALLOWED_ELEMENTS, ValidationError, ValidationReport, ViewBox, validate_svg};
 
 /// Builds `usvg::Resolvers` that disables arbitrary local/remote file loading in `<image href>`.
-/// Only inline `data:` URIs are resolved.
+/// Only inline `data:` URIs are resolved unless `allowed_base_dir` is provided.
 pub fn safe_usvg_resolvers<'a>(font: &'a dyn FontResolver) -> Resolvers<'a> {
+    safe_usvg_resolvers_with_base(font, None)
+}
+
+/// Builds `usvg::Resolvers` that resolves `data:` URIs and, when `allowed_base_dir` is set,
+/// local PNG/JPEG/GIF/WebP files strictly inside `allowed_base_dir` (canonicalized).
+pub fn safe_usvg_resolvers_with_base<'a>(
+    font: &'a dyn FontResolver,
+    allowed_base_dir: Option<&Path>,
+) -> Resolvers<'a> {
+    let base_canon: Option<PathBuf> = allowed_base_dir.and_then(|d| d.canonicalize().ok());
     Resolvers {
         image_href: ImageHrefResolver {
             resolve_data: ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _, _| None),
+            resolve_string: Box::new(move |href, _, _| {
+                let base = base_canon.as_ref()?;
+                let trimmed = href.trim();
+                if trimmed.contains("://") || trimmed.starts_with("data:") {
+                    return None;
+                }
+                let candidate = if Path::new(trimmed).is_absolute() {
+                    PathBuf::from(trimmed)
+                } else {
+                    base.join(trimmed)
+                };
+                let canon = candidate.canonicalize().ok()?;
+                if !canon.starts_with(base) || !canon.is_file() {
+                    return None;
+                }
+                let bytes = Arc::new(std::fs::read(&canon).ok()?);
+                let ext = canon
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())?;
+                match ext.as_str() {
+                    "png" => Some(ImageKind::PNG(bytes)),
+                    "jpg" | "jpeg" => Some(ImageKind::JPEG(bytes)),
+                    "gif" => Some(ImageKind::GIF(bytes)),
+                    "webp" => Some(ImageKind::WEBP(bytes)),
+                    _ => None,
+                }
+            }),
         },
         font,
     }

@@ -53,8 +53,12 @@
       <td>Fail-closed SVG contract validator + pre-export OOXML integrity audit (<code>[Content_Types].xml</code>, <code>.rels</code> targets, <code>cNvPr</code> uniqueness, <code>srgbClr</code>, <code>notesMaster</code>/<code>theme</code>) to avoid PowerPoint repair prompts.</td>
     </tr>
     <tr>
-      <td><strong>Native PowerPoint Charts</strong></td>
-      <td>Replaces <code>&lt;g data-pptx-replace-with="chart"&gt;</code> markers with real <code>column</code>, <code>bar</code>, <code>line</code>, and <code>pie</code> charts backed by embedded <code>.xlsx</code> workbooks (zero extra chart crates).</td>
+      <td><strong>Native Charts &amp; Tables</strong></td>
+      <td>Replaces <code>&lt;g data-pptx-replace-with="chart"&gt;</code> with real <code>column</code>/<code>bar</code>/<code>line</code>/<code>pie</code> charts backed by embedded <code>.xlsx</code> workbooks, and <code>table</code> markers with editable native PowerPoint <code>&lt;a:tbl&gt;</code> tables.</td>
+    </tr>
+    <tr>
+      <td><strong>Curated Icons &amp; Smart Image Cropping</strong></td>
+      <td>Bundles 36 MIT vector icons (<code>&lt;use href="#icon-..."/&gt;</code>) for both preview and DrawingML, plus aspect-ratio-safe image cropping (<code>preserveAspectRatio</code> → <code>&lt;a:srcRect&gt;</code>) and <code>data-pptx-bounds</code> slot frame mapping.</td>
     </tr>
     <tr>
       <td><strong>Existing PPTX Roundtrip</strong></td>

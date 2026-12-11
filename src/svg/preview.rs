@@ -53,15 +53,27 @@ pub fn render_svg_to_png_with_fontdb(
     scale: f32,
     fontdb: Arc<fontdb::Database>,
 ) -> Result<RenderedPng> {
+    render_svg_to_png_with_fontdb_and_base(svg, scale, fontdb, None)
+}
+
+/// Renders an SVG string into PNG bytes, optionally resolving local `<image href>` strictly
+/// inside `allowed_base_dir`.
+pub fn render_svg_to_png_with_fontdb_and_base(
+    svg: &str,
+    scale: f32,
+    fontdb: Arc<fontdb::Database>,
+    allowed_base_dir: Option<&std::path::Path>,
+) -> Result<RenderedPng> {
     if !scale.is_finite() || scale <= 0.0 {
         bail!("render scale must be a finite positive number, got {scale}");
     }
 
+    let expanded_svg = crate::assets::icons::inject_referenced_icons(svg);
     let usvg_options = Options::default();
     let font_resolver = FontdbResolver::new(move || fontdb);
-    let resolvers = super::safe_usvg_resolvers(&font_resolver);
+    let resolvers = super::safe_usvg_resolvers_with_base(&font_resolver, allowed_base_dir);
 
-    let tree = Tree::from_str(svg, &usvg_options, &resolvers)
+    let tree = Tree::from_str(&expanded_svg, &usvg_options, &resolvers)
         .context("failed to parse SVG for rendering")?;
     let size = tree.size();
     let width = (size.width() * scale).round().max(1.0) as u32;
