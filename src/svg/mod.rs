@@ -2,10 +2,8 @@ pub mod chart;
 pub mod preview;
 pub mod validator;
 
-use std::sync::Arc;
-
 use anyhow::Result;
-use resvg::usvg::{ImageHrefResolver, Options, Tree, fontdb};
+use resvg::usvg::{FontResolver, FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
 
 pub use chart::{
     ChartBounds, ChartSeries, ChartSpec, ChartType, is_chart_marker_group, normalize_hex_color,
@@ -17,23 +15,24 @@ pub use preview::{
 };
 pub use validator::{ALLOWED_ELEMENTS, ValidationError, ValidationReport, ViewBox, validate_svg};
 
-/// Builds `usvg::Options` that disables arbitrary local/remote file loading in `<image href>`.
+/// Builds `usvg::Resolvers` that disables arbitrary local/remote file loading in `<image href>`.
 /// Only inline `data:` URIs are resolved.
-pub fn safe_usvg_options(fontdb: Arc<fontdb::Database>) -> Options<'static> {
-    Options {
-        fontdb,
-        image_href_resolver: ImageHrefResolver {
+pub fn safe_usvg_resolvers<'a>(font: &'a dyn FontResolver) -> Resolvers<'a> {
+    Resolvers {
+        image_href: ImageHrefResolver {
             resolve_data: ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..Options::default()
+        font,
     }
 }
 
 /// Parses an SVG document using `resvg::usvg` with safe href resolution.
 pub fn parse_svg(svg: &str) -> Result<Tree> {
-    let options = safe_usvg_options(Arc::new(fontdb::Database::new()));
-    let tree = Tree::from_str(svg, &options)?;
+    let options = Options::default();
+    let empty_fonts = FontdbResolver::default();
+    let resolvers = safe_usvg_resolvers(&empty_fonts);
+    let tree = Tree::from_str(svg, &options, &resolvers)?;
     Ok(tree)
 }
 
