@@ -168,8 +168,9 @@ pub(crate) fn collect_slop_warnings(
             warnings.push(ValidationError {
                 code: "flat_hierarchy".to_string(),
                 message: format!(
-                    "weak typographic hierarchy (max {max_fs:.0}px vs median {median_fs:.0}px, ratio {:.2}x < 1.6x); establish a clear focal point",
-                    max_fs / median_fs
+                    "weak typographic hierarchy (max {max_fs:.0}px vs median {median_fs:.0}px, ratio {:.2}x < 1.6x); establish a clear focal point, e.g. raise the main heading to >= {:.0}px or shrink body text",
+                    max_fs / median_fs,
+                    (median_fs * 1.6).ceil()
                 ),
                 element: Some("text".to_string()),
             });
