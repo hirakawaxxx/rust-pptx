@@ -69,8 +69,8 @@
       <td>Separates reusable <strong>Brands</strong> (colors, typography, spacing, guidelines) from colorless wireframe <strong>Layouts</strong> (<code>data-pptx-bounds</code>), ships 3 built-in Brands + 11 Layouts, and imports Kits directly from existing <code>.pptx</code> files.</td>
     </tr>
     <tr>
-      <td><strong>Page Rhythm &amp; Anti-Slop Guards</strong></td>
-      <td>Tracks per-slide density (<code>anchor</code> / <code>dense</code> / <code>breathing</code>) with a 6-bar workbench meter, warning on 3+ consecutive dense slides, repeated layouts, or brand palette drift.</td>
+      <td><strong>Anti-Slop Engine &amp; Page Rhythm</strong></td>
+      <td>9-rule static Anti-Slop linter across Visual (<code>card_overload</code>, <code>flat_hierarchy</code>, <code>text_wall</code>, <code>color_noise</code>, <code>emoji_clutter</code>), Language (<code>ai_copy_fragment</code>, <code>ai_buzzword</code>, <code>slide_pause_comma</code>), and Typography (<code>generic_font_only</code>), plus 6-bar <code>page_rhythm</code> pacing and brand drift guards.</td>
     </tr>
     <tr>
       <td><strong>SQLite + Local Web Workbench</strong></td>

@@ -1,26 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
   <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
   <g data-pptx-placeholder="title" data-pptx-bounds="64 56 380 120">
-    <text x="64" y="80" font-family="sans-serif" font-size="13" font-weight="600" fill="#71717A" letter-spacing="2">AGENDA</text>
-    <text x="64" y="136" font-family="sans-serif" font-size="40" font-weight="700" fill="#18181B">Contents</text>
+    <text x="64" y="80" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="13" font-weight="600" fill="#71717A" letter-spacing="2">AGENDA</text>
+    <text x="64" y="136" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="40" font-weight="700" fill="#18181B">Contents</text>
   </g>
   <g data-pptx-placeholder="body" data-pptx-bounds="460 112 756 520">
     <line x1="460" y1="112" x2="1216" y2="112" stroke="#18181B" stroke-width="2"/>
-    <text x="460" y="168" font-family="sans-serif" font-size="22" font-weight="700" fill="#71717A">01</text>
-    <text x="524" y="168" font-family="sans-serif" font-size="24" font-weight="700" fill="#18181B">Executive Context &amp; Problem</text>
-    <text x="524" y="196" font-family="sans-serif" font-size="15" fill="#52525B">One-line framing of the first section</text>
+    <text x="460" y="168" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="22" font-weight="700" fill="#71717A">01</text>
+    <text x="524" y="168" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="24" font-weight="700" fill="#18181B">Executive Context &amp; Problem</text>
+    <text x="524" y="196" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">One-line framing of the first section</text>
     <line x1="460" y1="224" x2="1216" y2="224" stroke="#E4E4E7" stroke-width="1"/>
-    <text x="460" y="280" font-family="sans-serif" font-size="22" font-weight="700" fill="#71717A">02</text>
-    <text x="524" y="280" font-family="sans-serif" font-size="24" font-weight="700" fill="#18181B">Key Findings &amp; Evidence</text>
-    <text x="524" y="308" font-family="sans-serif" font-size="15" fill="#52525B">One-line framing of the second section</text>
+    <text x="460" y="280" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="22" font-weight="700" fill="#71717A">02</text>
+    <text x="524" y="280" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="24" font-weight="700" fill="#18181B">Key Findings &amp; Evidence</text>
+    <text x="524" y="308" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">One-line framing of the second section</text>
     <line x1="460" y1="336" x2="1216" y2="336" stroke="#E4E4E7" stroke-width="1"/>
-    <text x="460" y="392" font-family="sans-serif" font-size="22" font-weight="700" fill="#71717A">03</text>
-    <text x="524" y="392" font-family="sans-serif" font-size="24" font-weight="700" fill="#18181B">Strategic Plan &amp; Architecture</text>
-    <text x="524" y="420" font-family="sans-serif" font-size="15" fill="#52525B">One-line framing of the third section</text>
+    <text x="460" y="392" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="22" font-weight="700" fill="#71717A">03</text>
+    <text x="524" y="392" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="24" font-weight="700" fill="#18181B">Strategic Plan &amp; Architecture</text>
+    <text x="524" y="420" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">One-line framing of the third section</text>
     <line x1="460" y1="448" x2="1216" y2="448" stroke="#E4E4E7" stroke-width="1"/>
-    <text x="460" y="504" font-family="sans-serif" font-size="22" font-weight="700" fill="#71717A">04</text>
-    <text x="524" y="504" font-family="sans-serif" font-size="24" font-weight="700" fill="#18181B">Roadmap &amp; Next Actions</text>
-    <text x="524" y="532" font-family="sans-serif" font-size="15" fill="#52525B">One-line framing of the closing section</text>
+    <text x="460" y="504" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="22" font-weight="700" fill="#71717A">04</text>
+    <text x="524" y="504" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="24" font-weight="700" fill="#18181B">Roadmap &amp; Next Actions</text>
+    <text x="524" y="532" font-family="Hiragino Sans, Noto Sans JP, Helvetica Neue, sans-serif" font-size="15" fill="#52525B">One-line framing of the closing section</text>
     <line x1="460" y1="560" x2="1216" y2="560" stroke="#E4E4E7" stroke-width="1"/>
   </g>
 </svg>

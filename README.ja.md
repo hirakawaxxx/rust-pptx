@@ -69,8 +69,8 @@
       <td>見た目（<strong>Brand</strong>: 色・書体・余白・指針）と無彩色骨格（<strong>Layout</strong>: <code>data-pptx-bounds</code> 付き）を分離。内蔵 Brand 3 種＋Layout 11 種を同梱し、既存 <code>.pptx</code> からの自動抽出にも対応。</td>
     </tr>
     <tr>
-      <td><strong>ページリズム &amp; AI Slop 検知</strong></td>
-      <td>各スライドの情報密度（<code>anchor</code> / <code>dense</code> / <code>breathing</code>）を 6 バー計器で可視化。<code>dense</code> 3 連続・同一 Layout 3 連続・Brand パレット逸脱を自動警告。</td>
+      <td><strong>Anti-Slop エンジン &amp; ページリズム</strong></td>
+      <td>視覚（<code>card_overload</code> / <code>flat_hierarchy</code> / <code>text_wall</code> / <code>color_noise</code> / <code>emoji_clutter</code>）・言語（<code>ai_copy_fragment</code> / <code>ai_buzzword</code> / <code>slide_pause_comma</code>）・フォント（<code>generic_font_only</code>）の 9 ルール静的 Linter と、6 バー <code>page_rhythm</code> 計器・パレット逸脱警告を内蔵。</td>
     </tr>
     <tr>
       <td><strong>SQLite 永続化 &amp; ローカル Web UI</strong></td>

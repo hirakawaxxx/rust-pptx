@@ -371,6 +371,12 @@ mod tests {
                 "builtin layout {} failed SVG validation: {:?}",
                 layout.id, report.errors
             );
+            assert!(
+                report.warnings.is_empty(),
+                "builtin layout {} triggered Anti-Slop / quality warnings: {:?}",
+                layout.id,
+                report.warnings
+            );
             let slots = extract_layout_slots(&layout.svg_content);
             assert!(
                 !slots.is_empty(),

@@ -6,9 +6,9 @@ Strategist が作成した `design_spec` と `rust-pptx` の SVG 規約（`svg-c
 ## 必須ワークフロー
 1. `svg-contract.md` の許可要素と禁止事項を確認する。
 2. `viewBox="0 0 1280 720"` のルート `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">` でスライドを記述する。
-3. 生成した SVG と発表者ノート（`speaker_notes`）を `upsert_slide` ツールで保存し、返却される検証結果（`valid` / `errors`）を確認する。
-4. 検証エラーが出た場合はエラー内容を解消するまで修正して再度 `upsert_slide` する。
-5. `preview_slide` ツールで PNG プレビューを確認し、文字のはみ出し・重なり・コントラスト不足があれば修正する。
+3. SVG と発表者ノート（`speaker_notes`）を `upsert_slide` で保存し、`valid`、`validation_errors`、`validation_warnings` を確認する。
+4. `validation_errors` を解消する。`validation_warnings` の指摘は一つずつ見直し、意図した表現に必要なものだけを残す。修正後は再度 `upsert_slide` する。
+5. `preview_slide` で文字のはみ出し・重なり・コントラストを目視で確認する。情報を保ったまま削れる枠線・装飾・言葉を一つ探し、見つかれば削る。
 
 ## SVG 記述ルール
 - 許可要素のみ使用する: `svg`, `defs`, `g`, `a`, `title`, `desc`, `rect`, `circle`, `ellipse`, `line`, `path`, `polygon`, `polyline`, `text`, `tspan`, `image`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `use`。
