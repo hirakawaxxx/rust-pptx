@@ -147,6 +147,21 @@ pub fn list_deck_skill_files() -> &'static [SkillFileAsset] {
     DECK_SKILL_FILES
 }
 
+/// MCP `instructions` text: the deck skill body, embedded so clients that cannot read
+/// `skill://` resources (Skills over MCP is not widely implemented) still get the rules.
+/// `SKILL.md` stays the single source of truth; the YAML frontmatter is stripped.
+pub fn server_instructions() -> String {
+    let body = DECK_SKILL_MD
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n").map(|(_, body)| body))
+        .unwrap_or(DECK_SKILL_MD)
+        .trim();
+    format!(
+        "rust-pptx local MCP server for ppt-master compatible SVG-to-PPTX workflows. \
+         Follow the guide below before creating slides (also served at `{DECK_SKILL_URI}` for clients that support it).\n\n{body}"
+    )
+}
+
 /// Looks up a bundled `skill://` file by URI.
 pub fn get_skill_file(uri: &str) -> Option<&'static SkillFileAsset> {
     DECK_SKILL_FILES.iter().find(|f| f.uri == uri)
@@ -156,6 +171,16 @@ pub fn get_skill_file(uri: &str) -> Option<&'static SkillFileAsset> {
 mod tests {
     use super::*;
     use crate::svg::validate_svg;
+
+    #[test]
+    fn server_instructions_embed_skill_body_without_frontmatter() {
+        let text = server_instructions();
+        assert!(!text.contains("name: rust-pptx-deck"), "frontmatter leaked");
+        assert!(text.contains("# rust-pptx Deck Authoring Skill"));
+        assert!(text.contains("flat_hierarchy"));
+        assert!(text.contains("create_project"));
+        assert!(text.contains(DECK_SKILL_URI));
+    }
 
     #[test]
     fn embedded_assets_are_non_empty_and_discoverable() {

@@ -1166,10 +1166,7 @@ impl ServerHandler for RustPptxServer {
             .build();
         let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
-        info.instructions = Some(
-            "rust-pptx local MCP server for ppt-master compatible SVG-to-PPTX workflows. Read `skill://rust-pptx-deck/SKILL.md` via resources/read first, then complete the deck using MCP tools: create_project -> upsert_slide -> preview_slide -> export_pptx (do not bypass via CLI)."
-                .to_string(),
-        );
+        info.instructions = Some(assets::server_instructions());
         info
     }
 
