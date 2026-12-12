@@ -12,6 +12,14 @@ permissions:
   contents: read
 
 jobs:
+  dependabot-classify-scripts:
+    name: dependabot classify scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run classification unit tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
   check:
     name: check
     runs-on: ubuntu-latest
