@@ -1,0 +1,27 @@
+name: Dependabot review hints
+
+on:
+  pull_request:
+    branches:
+      - main
+
+# 既存 CI と同様の最小権限（読み取りのみ）。承認・マージ用トークンは使わない。
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    name: dependabot classification
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Classify update type and review priority
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 .github/scripts/dependabot_classify.py \
+            --title "$PR_TITLE" \
+            --body "$PR_BODY" \
+            --github-step-summary
