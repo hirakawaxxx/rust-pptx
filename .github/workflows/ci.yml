@@ -16,16 +16,44 @@ jobs:
     name: dependabot classify scripts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Run classification unit tests
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+  cargo-lock-review:
+    name: cargo lock review hints
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Compare Cargo.lock to PR base
+        if: github.event.pull_request.base.sha != ''
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git cat-file -e "${BASE_SHA}:Cargo.lock" 2>/dev/null; then
+            echo "No Cargo.lock at base; skipping diff."
+            exit 0
+          fi
+          git show "${BASE_SHA}:Cargo.lock" > /tmp/Cargo.lock.base
+          if cmp -s /tmp/Cargo.lock.base Cargo.lock; then
+            echo "Cargo.lock unchanged versus base."
+            exit 0
+          fi
+          python3 .github/scripts/cargo_lock_review.py \
+            --base /tmp/Cargo.lock.base \
+            --head Cargo.lock \
+            --manifest Cargo.toml \
+            --github-step-summary
 
   check:
     name: check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Check formatting
         run: cargo fmt --check
       - name: Run clippy
