@@ -5,49 +5,53 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 
 # rust-pptx Deck Authoring Skill
 
-`rust-pptx` MCP サーバーを使って、PowerPoint / Keynote で直接編集可能な 16:9 PPTX スライドを作成する標準ワークフローです。
+`rust-pptx` MCP サーバーを使って、PowerPoint / Keynote で直接編集できる 16:9 PPTX を作るためのスキル。入口はこのファイルで、詳しい手順と技法は ppt-master から移植した `workflows/`・`references/`・`templates/` にある。移植部分は英語のまま。ppt-master の用語・成果物・スクリプト手順は、[rust-pptx-mapping.md](references/rust-pptx-mapping.md) で rust-pptx のツールに読み替える。
 
 ## 必須ルール（MCP 完結）
 
-- 必ず **MCP ツールのみ**（`create_project` → `upsert_slide` → `preview_slide` → `export_pptx`）で完結させること。
-- ローカルファイル書き出しや CLI（`rust-pptx build -i`）へ迂回しないこと（SQLite に保存されず Web UI に表示されなくなるため）。
+- **MCP ツールのみ**で完結させる：`list_design_assets` → `create_project` → `upsert_slide`（1 枚ずつ）→ `preview_slide` → `export_pptx`。ローカルファイル書き出しや CLI（`rust-pptx build`）へ迂回しない（SQLite に保存されず Web UI に出なくなる）。
+- スライドは `viewBox="0 0 1280 720"` の SVG。変換できる要素は [svg-contract.md](references/svg-contract.md) が決める。`upsert_slide` の `validation_errors` は必ずゼロにする。
+- ppt-master の参照には、rust-pptx がまだ変換できない表現（矢印の線端 `marker`、`clipPath` による画像の切り抜き、影、パターン塗り、プリセット図形など）も書かれている。使う前に [rust-pptx-mapping.md](references/rust-pptx-mapping.md) §3 で対応状況と代わりの描き方を確かめる。
+- `⛔ BLOCKING` と書かれた確認は、ユーザーの返事があるまで進めない。
 
-## 1. 構成設計（Strategist）と Design Kit / Brand / Layout
+## 1. ルートを選ぶ
 
-1. まず `list_design_assets` で利用可能な **Brand**（色・書体・余白・トーン）と **Layout**（無彩色骨格 SVG）を確認する。
-   - 内蔵 Brand（`builtin:editorial-light` / `builtin:corporate-clean` / `builtin:technical-dark`）や内蔵 Layout（`builtin:cover-editorial`, `builtin:content-kpi-hero` など 11 種）を使うと AI Slop を防げる。
-   - 手元の `.pptx` は `import_pptx_kit`、参考画像やブランドガイドは `save_design_asset` で `kit` / `brand` / `layout` として登録して再利用できる。
-   - テンプレなしの完全自由生成も可能（`brand_id` / `layout_id` は任意）。
-2. `create_project` でプロジェクトを作成する（Brand を使う場合は `brand_id` を指定し、固有の補足・構成を `design_spec` に記録する）。
-3. Brand や Layout の中身は `get_design_asset` で取得し、**機械的な穴埋めではなく、Brand トークンと Layout 骨格（`data-pptx-bounds`）を参考に SVG 全体を柔軟に生成**する。
+最初に [routing.md](workflows/routing.md) でルートを一つ選び、そのルートのファイルだけを読む。
 
-## 2. 自由記述によるビジュアル設計（Executor）
+| 依頼 | 読むもの |
+|---|---|
+| 新しく資料を作る（標準） | [generate-pptx.md](workflows/generate-pptx.md)：2 段階の確認 → Design Spec → 1 枚ずつ作成 → 品質ゲート → 出力 |
+| 急ぎ・確認なしで作る | [quick-generate.md](workflows/profiles/quick-generate.md) |
+| 既存資料の文言をそのままにレイアウトを作り直す | [beautify-pptx.md](workflows/profiles/beautify-pptx.md) |
+| 画像（スクリーンショット等）を編集可能なスライドに起こす | [image-to-pptx.md](workflows/profiles/image-to-pptx.md) |
+| 既存 PPTX のデザインを保ったまま追加・差し替え | [edit-native-pptx.md](workflows/edit-native-pptx.md)、[pptx-roundtrip.md](references/pptx-roundtrip.md) |
+| 再利用するブランド・レイアウトを登録する | [create-template.md](workflows/create-template.md) |
 
-- **テンプレートの丸写しや全ページ同一レイアウト（2カラムの連続など）を避けること。**
-- テンプレート SVG は余白（左右 80px）や文字サイズの参考としてのみ使い、内容に合わせて **SVG で自由に図解・レイアウトを設計する**。
-- 表現の例：KPI ハイライト（`font-size="48"`〜`64"` の数値＋ラベル）、比較テーブル / マトリクス、横棒グラフ / 構成比バー、プロセス図 / フロー（矢印は `<polygon>` / `<path>`）、2x2 マトリクス / タイムライン。
-- 情報密度と余白のバランスを保ち、カードの半分以上が空白にならないよう高さを内容に合わせる。
-- フォントは `font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif"` を推奨。
+ルートとステージの一覧は [index.md](workflows/index.md)、止まったときの再開は [failure-recovery.md](workflows/governance/failure-recovery.md)。
 
-## 3. 検証・Anti-Slop 引き算・視覚確認・PPTX 出力
+## 2. 構成を設計する（Strategist）
 
-1. 各スライド（`viewBox="0 0 1280 720"`）とスピーカーノートを `upsert_slide` で保存する。
-2. `valid == true`（`validation_errors` が空）かつ `validation_warnings` が **原則ゼロ** になるよう修正する。警告は `card_overload`・`flat_hierarchy`（主役は本文の 1.6 倍以上）・`text_wall`・`color_noise`・`emoji_clutter`・`ai_copy_fragment`・`ai_buzzword`・`slide_pause_comma`・`generic_font_only`。直し方は `anti-slop` を読む。
-3. `preview_slide` で PNG を目視確認し、**「今ある枠線・装飾・文字から最低 1 つ削れないか」** を自問して引き算してから次ページへ進む。
-4. 全ページ完了後に `export_pptx` で `.pptx` を出力する（`.pptx` 拡張子・`..` 禁止）。ネイティブグラフを使う場合は `native_charts: true` を指定する。
+- 役割と確認の進め方：[strategist.md](references/strategist.md)。計画の中核（伝達契約・読み方のモード・ページリズム・関係の記述・配色・文字組み）：[plan-core.md](references/plan-core.md)。
+- 各ページの `Relationships`（`order` / `link` / `parent` / `membership` / `contrast` / `overlap`）を必ず書く。図にするかどうかは Executor が [executor-structure.md](references/executor-structure.md) で決める。文章で書ける内容でも、関係が図で伝わるなら図にする。
+- `page_rhythm`（`anchor` / `dense` / `breathing`）は [page-rhythm.md](references/page-rhythm.md) と [plan-core.md](references/plan-core.md) §4。
+- モードと見た目のスタイル：[modes/_index.md](references/modes/_index.md)、[visual-styles/_index.md](references/visual-styles/_index.md)。グラフと表の選び方：[chart-vocabulary.md](templates/charts/chart-vocabulary.md)、[table-vocabulary.md](templates/tables/table-vocabulary.md)。
+- Design Spec と Execution Lock の書式：[design_spec_reference.md](templates/design_spec_reference.md)、[spec_lock_reference.md](templates/spec_lock_reference.md)。どちらも `create_project` の `design_spec` に入れる。
+- 登録済みの Brand・Layout・Kit は `list_design_assets` / `get_design_asset` で確認し、`brand_id` と `layout_id` で使う。内蔵 Brand（`builtin:editorial-light` など）と内蔵 Layout（`builtin:cover-editorial` など 11 種）もある。
 
-## 詳細ガイド（必要になったら読む）
+## 3. スライドを作る（Executor）
 
-`get_deck_guide(topic: "<topic>")` で取得する。topic には下の名前のほか、このフォルダからの相対パス（例：`references/anti-slop.md`）も渡せる。`get_deck_guide(topic: "index")` で全ファイルの一覧が返る。Skills 対応クライアントでは `skill://rust-pptx-deck/` 以下の同じパスでも読める。
+- 役割：[executor.md](references/executor.md)。P01 の前に [executor-base.md](references/executor-base.md) が指定する一式をまとめて読む。図解は [executor-structure.md](references/executor-structure.md) と [topology-assembly.md](references/topology-assembly.md)、画像の配置は [image-layout-patterns.md](references/image-layout-patterns.md)、効果と幾何は [svg-effects.md](references/svg-effects.md)。
+- テンプレートや見本 SVG（`templates/`）は余白と比率の参考で、丸写ししない。全ページ同じレイアウトにしない。
+- グラフと表を PowerPoint で編集可能にする：[native-charts.md](references/native-charts.md)、[native-tables.md](references/native-tables.md)（rust-pptx の現在の書式）。ppt-master の完全な書式は [native-data-interface.md](references/native-data-interface.md) と [native-data.md](references/native-data.md)。
+- アイコンと写真：[icons-and-images.md](references/icons-and-images.md)。画像の準備方針：[image-base.md](references/image-base.md)。
+- 1 枚ごとに `upsert_slide` で保存し、`preview_slide` で目視する。7 枚以上のデッキは P05 の後に早期ゲートを入れる（[generate-pptx.md](workflows/generate-pptx.md) Step 6）。
 
-- `anti-slop`：警告が出たとき（`references/anti-slop.md`）
-- `native-charts`：グラフを PowerPoint で編集可能にするとき（`references/native-charts.md`）
-- `native-tables`：表を PowerPoint で編集可能にするとき（`references/native-tables.md`）
-- `icons-and-images`：アイコンや写真を使うとき（`references/icons-and-images.md`）
-- `page-rhythm`：`upsert_slide` の `page_rhythm` を決めるとき（`references/page-rhythm.md`）
-- `pptx-roundtrip`：既存の PPTX にスライドを追加するとき（`references/pptx-roundtrip.md`）
-- `svg-contract`：SVG の契約仕様を確かめるとき（`references/svg-contract.md`）
-- `strategist` / `executor`：構成設計とスライド生成の詳しい役割指示（`references/strategist.md` / `references/executor.md`）
-- テンプレート SVG：余白や文字サイズの参考（`templates/`）
+## 4. 確認して出力する
 
-ppt-master から移植した部分の出典とライセンスは `NOTICE.md` にある。
+1. `validation_errors` をゼロにする。`validation_warnings` は判断材料として読み、意図した図解や意味のある色は残す（[anti-slop.md](references/anti-slop.md)）。
+2. 全ページを `preview_slide` で確認する。見方の基準は [visual-review.md](references/visual-review.md)。データのグラフがあれば [verify-charts.md](workflows/stages/verify-charts.md)。
+3. `export_pptx` で出力する（パスは `.pptx` で終わり、`..` を含めない）。ネイティブグラフは `native_charts: true`。
+
+## 出典
+
+`workflows/`・`references/` の英語ファイル・`templates/charts/`・`templates/tables/`・`templates/layouts/`・`templates/styles/` などは ppt-master（MIT）からの移植。ライセンスは [NOTICE.md](NOTICE.md) にある。rust-pptx 独自のガイドは日本語のファイル（`anti-slop`・`page-rhythm`・`native-charts`・`native-tables`・`icons-and-images`・`pptx-roundtrip`・`executor`）。見本 SVG は `templates/`。
