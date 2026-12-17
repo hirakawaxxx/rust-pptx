@@ -19,9 +19,13 @@ use super::{
     NS_DOC_RELS, NS_DRAWINGML, NS_PRESENTATIONML, SLIDE_HEIGHT_16_9_EMU, SLIDE_WIDTH_16_9_EMU,
 };
 use crate::svg::effect::{Effect, EffectKind, parse_filter};
+use crate::svg::math::NS_MATH;
 use crate::svg::stroke::{
     Dash, LineEnd, collect_line_ends, local_url_id, parse_dasharray, parse_miterlimit,
 };
+
+const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+const NS_A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
 
 /// Image binary extracted from an SVG `<image>` element to embed under `ppt/media/`.
 #[derive(Debug, Clone)]
@@ -236,6 +240,10 @@ struct StyleState {
     /// `baseline-shift` super/sub as DrawingML `baseline` (1/1000 %).
     baseline: i32,
     preserve_space: bool,
+    /// Inline `<a href>` relationship id of a text run.
+    link: Option<String>,
+    /// `data-pptx-inline-formula` LaTeX of this run (not inherited).
+    inline_formula: Option<String>,
 }
 
 impl Default for StyleState {
@@ -264,6 +272,8 @@ impl Default for StyleState {
             strike: false,
             baseline: 0,
             preserve_space: false,
+            link: None,
+            inline_formula: None,
         }
     }
 }
@@ -296,6 +306,9 @@ impl StyleState {
         next.marker_start = None;
         next.marker_end = None;
         next.effect = None;
+        next.inline_formula = node
+            .attribute("data-pptx-inline-formula")
+            .map(str::to_string);
 
         if let Some(style_attr) = node.attribute("style") {
             for decl in style_attr.split(';') {
@@ -665,6 +678,8 @@ struct SlideBuilder<'a, 'b, 'c> {
     id_map: HashMap<String, Node<'b, 'b>>,
     use_stack: Vec<String>,
     allowed_base_dir: Option<&'a Path>,
+    /// Writing the math `mc:Choice` of a text box (else its plain-text fallback).
+    math_choice: bool,
 }
 
 /// Converts a validated SVG slide document into PresentationML XML and embedded media assets.
@@ -746,6 +761,7 @@ pub fn svg_to_slide(
         id_map,
         use_stack: Vec::new(),
         allowed_base_dir,
+        math_choice: false,
     };
 
     let root_style = StyleState::default().apply_node(root);
@@ -787,7 +803,12 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
     fn register_hyperlink(&mut self, url: &str) -> Option<String> {
         let trimmed = url.trim();
         let lower = trimmed.to_ascii_lowercase();
-        if !(lower.starts_with("https://")
+        let jump = trimmed
+            .strip_prefix('#')
+            .and_then(crate::svg::validator::slide_jump)
+            .is_some();
+        if !(jump
+            || lower.starts_with("https://")
             || lower.starts_with("http://")
             || lower.starts_with("mailto:"))
         {
@@ -836,6 +857,9 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             }
             "g" if crate::svg::is_table_marker_group(node) => {
                 self.emit_native_table(node)?;
+            }
+            "g" if crate::svg::math::is_formula_marker_group(node) => {
+                self.emit_native_formula(node, &style, transform)?;
             }
             "g" if crate::svg::preset::preset_name(node).is_some() => {
                 self.emit_preset(node, &style, transform)?;
@@ -1334,7 +1358,21 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         let mut current_para: Vec<(String, StyleState)> = Vec::new();
         let mut positioned_spans: Vec<(f64, f64, String, StyleState)> = Vec::new();
 
+        // Inline `<a href>` children contribute their own runs, carrying the link.
+        let mut children: Vec<(Node, Option<String>)> = Vec::new();
         for child in node.children() {
+            if child.is_element() && child.tag_name().name() == "a" {
+                let rid = find_href_attr(child).and_then(|h| self.register_hyperlink(h));
+                children.extend(child.children().map(|c| (c, rid.clone())));
+            } else {
+                children.push((child, None));
+            }
+        }
+        for (child, link) in children {
+            let mut style = style.clone();
+            if link.is_some() {
+                style.link = link;
+            }
             if child.is_text() {
                 let text = svg_whitespace(child.text().unwrap_or(""), style.preserve_space);
                 if !text.trim().is_empty() {
@@ -1391,6 +1429,29 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         paragraphs.retain(|p| !p.is_empty());
 
         let slot_bounds = parse_node_or_parent_bounds(node);
+        let has_math = paragraphs
+            .iter()
+            .flatten()
+            .any(|(_, s)| s.inline_formula.is_some());
+        if has_math {
+            // PowerPoint 2010+ reads the math box; other readers the preview text.
+            self.write_raw(&format!(
+                r#"<mc:AlternateContent xmlns:mc="{NS_MC}"><mc:Choice xmlns:a14="{NS_A14}" Requires="a14">"#
+            ))?;
+            self.math_choice = true;
+            let result = self.write_text_box(
+                base_name,
+                base_x,
+                base_y,
+                style,
+                &paragraphs,
+                transform,
+                slot_bounds,
+            );
+            self.math_choice = false;
+            result?;
+            self.write_raw("</mc:Choice><mc:Fallback>")?;
+        }
         if !paragraphs.is_empty() {
             self.write_text_box(
                 base_name,
@@ -1401,6 +1462,9 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 transform,
                 slot_bounds,
             )?;
+        }
+        if has_math {
+            self.write_raw("</mc:Fallback></mc:AlternateContent>")?;
         }
 
         for (idx, (sx, sy, text, mut span_style)) in positioned_spans.into_iter().enumerate() {
@@ -1563,6 +1627,22 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             }
 
             for (run_text, run_style) in &para {
+                if let Some(latex) = run_style
+                    .inline_formula
+                    .as_ref()
+                    .filter(|_| self.math_choice)
+                {
+                    let color = run_style
+                        .effective_fill()
+                        .map_or_else(|| "000000".to_string(), Rgba::hex_rgb);
+                    let rpr = crate::svg::math::math_rpr(run_style.font_size * scale, &color);
+                    let omml = crate::svg::math::latex_to_omml(latex, &rpr)
+                        .map_err(|e| anyhow::anyhow!("inline formula: {e}"))?;
+                    let omml =
+                        omml.replacen("<m:oMath>", &format!(r#"<m:oMath xmlns:m="{NS_MATH}">"#), 1);
+                    self.write_raw(&format!("<a14:m>{omml}</a14:m>"))?;
+                    continue;
+                }
                 self.writer
                     .write_event(Event::Start(BytesStart::new("a:r")))?;
 
@@ -1619,6 +1699,10 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 let mut ea = BytesStart::new("a:ea");
                 ea.push_attribute(("typeface", run_style.font_family.as_str()));
                 self.writer.write_event(Event::Empty(ea))?;
+                if let Some(rid) = &run_style.link {
+                    let hlink = self.hlink_click(rid);
+                    self.writer.write_event(Event::Empty(hlink))?;
+                }
 
                 self.writer
                     .write_event(Event::End(BytesEnd::new("a:rPr")))?;
@@ -2140,14 +2224,79 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         Ok(())
     }
 
+    fn write_raw(&mut self, xml: &str) -> Result<()> {
+        std::io::Write::write_all(self.writer.get_mut(), xml.as_bytes())?;
+        Ok(())
+    }
+
+    /// A `data-pptx-replace-with="formula"` block: an Office Math text box, with the
+    /// group's SVG preview as the fallback for readers without math.
+    fn emit_native_formula(
+        &mut self,
+        node: Node<'b, 'b>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        let (spec, bounds) =
+            crate::svg::math::parse_formula_group(node).map_err(|e| anyhow::anyhow!(e))?;
+        let color = match &spec.color {
+            Some(c) => c.clone(),
+            None => style
+                .effective_fill()
+                .map_or_else(|| "000000".to_string(), Rgba::hex_rgb),
+        };
+        let omml = crate::svg::math::latex_to_omml(
+            &spec.latex,
+            &crate::svg::math::math_rpr(spec.font_size, &color),
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        let (algn, jc) = match spec.align.as_deref() {
+            Some("left") => ("l", "left"),
+            Some("right") => ("r", "right"),
+            _ => ("ctr", "center"),
+        };
+        let id = self.alloc_id();
+        let name = quick_xml::escape::escape(
+            spec.name
+                .as_deref()
+                .or(node.attribute("id"))
+                .unwrap_or("Formula"),
+        )
+        .into_owned();
+        self.write_raw(&format!(
+            r#"<mc:AlternateContent xmlns:mc="{NS_MC}"><mc:Choice xmlns:a14="{NS_A14}" Requires="a14"><p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn="{algn}"/><a14:m><m:oMathPara xmlns:m="{NS_MATH}"><m:oMathParaPr><m:jc m:val="{jc}"/></m:oMathParaPr>{omml}</m:oMathPara></a14:m></a:p></p:txBody></p:sp></mc:Choice><mc:Fallback>"#,
+            self.view_box.to_emu_x(bounds.x),
+            self.view_box.to_emu_y(bounds.y),
+            self.view_box.to_emu_w(bounds.width).max(1),
+            self.view_box.to_emu_h(bounds.height).max(1),
+        ))?;
+        for child in node.children().filter(|n| n.is_element()) {
+            self.emit_node(child, style, transform)?;
+        }
+        self.write_raw("</mc:Fallback></mc:AlternateContent>")
+    }
+
+    /// `<a:hlinkClick>` for a registered link; slide jumps add the jump action.
+    fn hlink_click(&self, rid: &str) -> BytesStart<'static> {
+        let mut hlink = BytesStart::new("a:hlinkClick");
+        hlink.push_attribute(("r:id", rid));
+        if self
+            .hyperlinks
+            .iter()
+            .any(|h| h.rel_id == rid && h.target_url.starts_with('#'))
+        {
+            hlink.push_attribute(("action", "ppaction://hlinksldjump"));
+        }
+        hlink
+    }
+
     fn write_c_nv_pr(&mut self, id: &str, name: &str) -> Result<()> {
         let mut c_nv_pr = BytesStart::new("p:cNvPr");
         c_nv_pr.push_attribute(("id", id));
         c_nv_pr.push_attribute(("name", name));
         if let Some(ref rid) = self.active_link_rid {
             self.writer.write_event(Event::Start(c_nv_pr))?;
-            let mut hlink = BytesStart::new("a:hlinkClick");
-            hlink.push_attribute(("r:id", rid.as_str()));
+            let hlink = self.hlink_click(rid);
             self.writer.write_event(Event::Empty(hlink))?;
             self.writer
                 .write_event(Event::End(BytesEnd::new("p:cNvPr")))?;

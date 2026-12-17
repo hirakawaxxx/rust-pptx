@@ -202,10 +202,12 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
     for node in doc.descendants().filter(|n| n.is_element()) {
         if node.tag_name().name() == "metadata" {
             let in_allowed_group = node.parent_element().is_some_and(|p| {
-                super::chart::is_chart_marker_group(p) || super::table::is_table_marker_group(p)
+                super::chart::is_chart_marker_group(p)
+                    || super::table::is_table_marker_group(p)
+                    || super::math::is_formula_marker_group(p)
             });
             if !in_allowed_group {
-                errors.push(ValidationError::new("disallowed_metadata_location", "<metadata> is only allowed directly inside <g data-pptx-replace-with=\"chart|table\">", Some("metadata")));
+                errors.push(ValidationError::new("disallowed_metadata_location", "<metadata> is only allowed directly inside <g data-pptx-replace-with=\"chart|table|formula\">", Some("metadata")));
             }
         } else if super::chart::is_chart_marker_group(node)
             && let Err(msg) = super::chart::parse_and_validate_chart_group(node)
@@ -223,8 +225,47 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
                 msg,
                 Some("g"),
             ));
+        } else if super::math::is_formula_marker_group(node)
+            && let Err(msg) = super::math::parse_formula_group(node)
+        {
+            errors.push(ValidationError::new("invalid_formula", msg, Some("g")));
+        } else if let Some(latex) = node.attribute("data-pptx-inline-formula") {
+            let leaf = node.tag_name().name() == "tspan"
+                && !node.children().any(|c| c.is_element())
+                && ["x", "y", "dx", "dy"]
+                    .iter()
+                    .all(|a| node.attribute(*a).is_none());
+            let msg = if leaf {
+                super::math::latex_to_omml(latex, "").err()
+            } else {
+                Some("data-pptx-inline-formula belongs on a leaf <tspan> without x/y/dx/dy".into())
+            };
+            if let Some(msg) = msg {
+                errors.push(ValidationError::new("invalid_formula", msg, Some("tspan")));
+            }
+        } else if node.tag_name().name() == "a"
+            && let Some(target) = node
+                .attribute("href")
+                .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")))
+                .and_then(|h| h.trim().strip_prefix('#'))
+            && slide_jump(target).is_none()
+        {
+            errors.push(ValidationError::new(
+                "invalid_hyperlink",
+                format!("in-deck links must be #slide-N (1-based), got #{target}"),
+                Some("a"),
+            ));
         }
     }
+}
+
+/// `slide-N` (1-based) → `N`.
+pub fn slide_jump(fragment: &str) -> Option<usize> {
+    fragment
+        .strip_prefix("slide-")?
+        .parse()
+        .ok()
+        .filter(|&n| n > 0)
 }
 
 /// Checks `data-pptx-preset` shapes, `marker-start` / `marker-end` against the native line-end
