@@ -4,9 +4,10 @@
 
 ## 視覚
 
-- `card_overload`：角丸や同サイズのカードを乱発しない。余白と細い罫線で区切る。
+- `card_overload`：角丸や同サイズのカードを乱発しない。余白と細い罫線で区切る。上限は `page_rhythm` で変わる（レベル 1 は 2 枚、3 は角丸 4 枚・同サイズ 3 枚で警告、5 は上限なし）。
 - `flat_hierarchy`：主役のフォントを本文の 1.6 倍以上にする（警告文に目標サイズが出る）。
-- `text_wall`：文字を削り、詳細は `speaker_notes` へ逃がす。
+- `text_wall`：`page_rhythm` の上限（1: 80 字、2: 160 字、3: 300 字、4: 550 字、5: なし）を超えた。文字を削って `speaker_notes` へ逃がすか、詳細を見せるページなら `page_rhythm` を上げる（`get_deck_guide(topic: "page-rhythm")`）。
+- `rhythm_underfilled`：レベル 4〜5 を宣言したのに文字が少ない（4 は 200 字未満、5 は 300 字未満）。根拠の数字・出典・注釈を足すか、レベルを下げる。
 - `color_noise`：90% を無彩色にし、アクセントは 1〜2 色に絞る。
 - `emoji_clutter`：絵文字の代わりに内蔵アイコン `<use href="#icon-..."/>` を使う（`get_deck_guide(topic: "icons-and-images")`）。
 

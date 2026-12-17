@@ -561,9 +561,20 @@
       height: 10px;
       background: rgba(154, 144, 133, 0.22);
     }
-    .rhythm-meter[data-rhythm="dense"] i.on { background: var(--accent); box-shadow: 0 0 4px var(--accent-glow); }
-    .rhythm-meter[data-rhythm="anchor"] i.on { background: var(--accent-bright); }
-    .rhythm-meter[data-rhythm="breathing"] i.on { background: var(--ok); }
+    .rhythm-meter[data-rhythm="1"] i.on,
+    .rhythm-meter[data-rhythm="2"] i.on { background: var(--ok); }
+    .rhythm-meter[data-rhythm="3"] i.on { background: var(--accent-bright); }
+    .rhythm-meter[data-rhythm="4"] i.on,
+    .rhythm-meter[data-rhythm="5"] i.on { background: var(--accent); box-shadow: 0 0 4px var(--accent-glow); }
+    select.rhythm-select {
+      background: var(--bg-surface);
+      color: var(--ink);
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius);
+      padding: 2px 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
 
     .stage-col {
       display: grid;
@@ -1304,17 +1315,30 @@
         .join("");
     }
 
+    // Page rhythm = text-density level 1-5 (limits are CJK-equivalent chars for the text_wall check).
+    const RHYTHM_LEVELS = {
+      1: "LV1 一言 (扉・タイトル, ≤80字)",
+      2: "LV2 要点 (主張+数行, ≤160字)",
+      3: "LV3 標準 (主張+3-5点, ≤300字)",
+      4: "LV4 詳細 (表・分析, ≤550字)",
+      5: "LV5 自由 (資料・付録, 上限なし)",
+    };
+
     function renderRhythmMeter(rhythm) {
-      if (!rhythm) return "";
-      const map = {
-        dense: { count: 6, label: "RHYTHM: DENSE (情報密)" },
-        anchor: { count: 4, label: "RHYTHM: ANCHOR (軸・区切り)" },
-        breathing: { count: 2, label: "RHYTHM: BREATHING (余白・呼吸)" },
-      };
-      const cfg = map[rhythm];
-      if (!cfg) return "";
-      const bars = Array.from({ length: 6 }, (_, i) => `<i class="${i < cfg.count ? "on" : ""}"></i>`).join("");
-      return `<span class="rhythm-meter" data-rhythm="${esc(rhythm)}" title="${esc(cfg.label)}" aria-label="${esc(cfg.label)}">${bars}</span>`;
+      const level = Number(rhythm);
+      const label = RHYTHM_LEVELS[level];
+      if (!label) return "";
+      const bars = Array.from({ length: 5 }, (_, i) => `<i class="${i < level ? "on" : ""}"></i>`).join("");
+      const title = `RHYTHM: ${label}`;
+      return `<span class="rhythm-meter" data-rhythm="${level}" title="${esc(title)}" aria-label="${esc(title)}">${bars}</span>`;
+    }
+
+    function renderRhythmOptions(current) {
+      const level = Number(current) || 0;
+      const unset = `<option value="" ${level ? "" : "selected"}>RHYTHM: 未設定 (LV3扱い)</option>`;
+      return unset + Object.entries(RHYTHM_LEVELS)
+        .map(([lv, label]) => `<option value="${lv}" ${Number(lv) === level ? "selected" : ""}>${esc(label)}</option>`)
+        .join("");
     }
 
     function renderSlideList() {
@@ -1524,7 +1548,10 @@
         body.innerHTML = `
           <div class="row-between">
             <label for="svgEditor" class="mono muted">SOURCE · REV.${pad2(activeRev.revision_no)}</label>
-            <button id="applySvgBtn" type="button" class="accent-btn sm">SAVE NEW REV</button>
+            <span class="bar-group">
+              <select id="rhythmSelect" class="rhythm-select" aria-label="ページリズム（文字量レベル）">${renderRhythmOptions(item.slide.page_rhythm)}</select>
+              <button id="applySvgBtn" type="button" class="accent-btn sm">SAVE NEW REV</button>
+            </span>
           </div>
           <textarea id="svgEditor" class="code-area" spellcheck="false"></textarea>
         `;
@@ -1537,6 +1564,7 @@
                 method: "POST",
                 body: JSON.stringify({
                   svg_content: $("svgEditor").value,
+                  page_rhythm: $("rhythmSelect").value ? Number($("rhythmSelect").value) : undefined,
                   speaker_notes: activeRev.speaker_notes,
                   change_summary: "Edited SVG in local Web UI"
                 })
@@ -1724,7 +1752,7 @@
           container.innerHTML = `
             <div class="home-header">
               <div>
-                <div class="home-kicker">WIREFRAME LAYOUT // ${esc(l.page_type.toUpperCase())} ${l.page_rhythm ? `· ${esc(l.page_rhythm.toUpperCase())}` : ""}</div>
+                <div class="home-kicker">WIREFRAME LAYOUT // ${esc(l.page_type.toUpperCase())} ${l.page_rhythm ? `· LV${esc(l.page_rhythm)}` : ""}</div>
                 <h1 class="home-heading">${esc(l.name)}</h1>
                 <div class="home-meta-line">
                   <span>ID <b>${esc(l.id)}</b></span>
@@ -1849,7 +1877,7 @@
           <div class="asset-thumb">${sanitizeSvgForDom(l.svg_content)}</div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span class="pill-tag">${esc(l.page_type)}</span>
-            <span class="mono muted">${esc(l.page_rhythm || "-")}</span>
+            <span class="mono muted">${l.page_rhythm ? `LV${esc(l.page_rhythm)}` : "-"}</span>
           </div>
           <div style="font-size:15px;font-weight:700;">${esc(l.name)}</div>
           <div class="mono muted" style="font-size:10.5px;">${esc(l.id)}</div>

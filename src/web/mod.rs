@@ -17,7 +17,7 @@ use crate::store::{
     ExportRecord, LayoutPageType, PageRhythm, Project, Slide, SlideRevision, Store,
     UpsertSlideInput, extract_layout_slots,
 };
-use crate::svg::{ValidationError, render_svg_to_png, validate_svg};
+use crate::svg::{ValidationError, render_svg_to_png, validate_svg_with_rhythm};
 
 #[derive(Debug, Serialize)]
 pub struct SlideDetail {
@@ -260,15 +260,24 @@ async fn upsert_slide(
     AxumPath((project_id, page_index)): AxumPath<(String, i64)>,
     Json(payload): Json<UpsertSlidePayload>,
 ) -> ApiResult {
-    let report = validate_svg(&payload.svg_content);
+    let mut store = lock_store(&state)?;
+    // Omitted level keeps the page's stored level so density checks stay consistent.
+    let page_rhythm = match payload.page_rhythm {
+        Some(r) => Some(r),
+        None => store
+            .get_slide(&project_id, page_index)
+            .map_err(ApiError::internal)?
+            .and_then(|s| s.slide.page_rhythm),
+    };
+    let report = validate_svg_with_rhythm(&payload.svg_content, page_rhythm);
     let validation_errors_json = report.errors_json().map_err(ApiError::internal)?;
 
-    let saved = lock_store(&state)?
+    let saved = store
         .upsert_slide(UpsertSlideInput {
             project_id,
             page_index,
             title: payload.title,
-            page_rhythm: payload.page_rhythm,
+            page_rhythm,
             layout_id: None,
             svg_content: payload.svg_content,
             speaker_notes: payload.speaker_notes,
@@ -507,7 +516,7 @@ mod tests {
                     project_id: proj.id.clone(),
                     page_index: 1,
                     title: Some("Cover".to_string()),
-                    page_rhythm: Some(PageRhythm::Anchor),
+                    page_rhythm: Some(PageRhythm::Statement),
                     layout_id: None,
                     svg_content: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#0B0A09"/></svg>"##.to_string(),
                     speaker_notes: Some("Initial notes".to_string()),

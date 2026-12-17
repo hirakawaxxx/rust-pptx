@@ -38,7 +38,9 @@ use crate::store::{
     LayoutPageType, LayoutSlot, PageRhythm, Project, SaveBrandInput, SaveKitInput, SaveLayoutInput,
     Slide, SlideRevision, SlideWithRevision, Store, UpsertSlideInput, extract_layout_slots,
 };
-use crate::svg::{ValidationReport, load_system_fontdb, render_svg_to_png, validate_svg};
+use crate::svg::{
+    ValidationReport, load_system_fontdb, render_svg_to_png, validate_svg, validate_svg_with_rhythm,
+};
 
 const ALLOWED_LOCAL_ORIGINS: [&str; 2] = ["http://127.0.0.1:*", "http://localhost:*"];
 pub const RESOURCE_SVG_CONTRACT_URI: &str = "rust-pptx://docs/svg-contract";
@@ -142,7 +144,9 @@ pub struct UpsertSlideParams {
     pub page_index: i64,
     /// Optional slide title.
     pub title: Option<String>,
-    /// Optional page density rhythm (`anchor`, `dense`, or `breathing`).
+    /// Optional text-density level 1-5 (1 = one message only, 5 = no text limit).
+    /// Omitted: keeps the page's stored level, else the layout's recommended level, else 3.
+    /// Scales the Anti-Slop text_wall / card_overload limits for this page.
     #[serde(default)]
     pub page_rhythm: Option<PageRhythm>,
     /// Optional wireframe Layout ID referenced for this slide (e.g. `builtin:content-kpi-hero`).
@@ -429,7 +433,7 @@ pub struct SaveDesignAssetParams {
     /// Layout page type (`cover`, `toc`, `section`, `content`, `ending`; required when `kind = "layout"`).
     #[serde(default)]
     pub page_type: Option<LayoutPageType>,
-    /// Optional recommended `page_rhythm` (for `kind = "layout"`).
+    /// Optional recommended `page_rhythm` level 1-5 (for `kind = "layout"`).
     #[serde(default)]
     pub page_rhythm: Option<PageRhythm>,
     /// Colorless wireframe SVG with `data-pptx-bounds` slots (required when `kind = "layout"`).
@@ -590,25 +594,37 @@ impl RustPptxServer {
         &self,
         Parameters(params): Parameters<UpsertSlideParams>,
     ) -> Result<Json<UpsertSlideResponse>, McpError> {
-        let report: ValidationReport = validate_svg(&params.svg_content);
+        let mut store = lock_store(&self.state)?;
+        let layout = match params.layout_id {
+            Some(ref layout_id) => Some(
+                store
+                    .get_layout(layout_id)
+                    .map_err(internal)?
+                    .ok_or_else(|| {
+                        McpError::invalid_params(format!("layout not found: {layout_id}"), None)
+                    })?,
+            ),
+            None => None,
+        };
+        // Effective level: explicit > stored on this page > layout's recommendation > 3.
+        let page_rhythm = match params.page_rhythm {
+            Some(r) => Some(r),
+            None => store
+                .get_slide(&params.project_id, params.page_index)
+                .map_err(internal)?
+                .and_then(|s| s.slide.page_rhythm)
+                .or_else(|| layout.as_ref().and_then(|l| l.page_rhythm)),
+        };
+        let report: ValidationReport = validate_svg_with_rhythm(&params.svg_content, page_rhythm);
         let validation_status = report.status();
         let validation_errors_json = report.errors_json().map_err(internal)?;
 
-        let mut store = lock_store(&self.state)?;
-        if let Some(ref layout_id) = params.layout_id
-            && store.get_layout(layout_id).map_err(internal)?.is_none()
-        {
-            return Err(McpError::invalid_params(
-                format!("layout not found: {layout_id}"),
-                None,
-            ));
-        }
         let SlideWithRevision { slide, revision } = store
             .upsert_slide(UpsertSlideInput {
                 project_id: params.project_id,
                 page_index: params.page_index,
                 title: params.title,
-                page_rhythm: params.page_rhythm,
+                page_rhythm,
                 layout_id: params.layout_id,
                 svg_content: params.svg_content,
                 speaker_notes: params.speaker_notes,
@@ -623,17 +639,20 @@ impl RustPptxServer {
             report.warnings.iter().map(ToString::to_string).collect();
 
         if let Ok(all_slides) = store.list_slides(&slide.project_id) {
-            if slide.page_rhythm == Some(PageRhythm::Dense)
-                && has_three_consecutive(&all_slides, slide.page_index, |s| {
-                    s.page_rhythm == Some(PageRhythm::Dense)
-                })
-            {
+            let is_dense = |s: &Slide| s.page_rhythm.is_some_and(|r| r >= PageRhythm::Dense);
+            let is_light = |s: &Slide| s.page_rhythm.is_some_and(|r| r <= PageRhythm::Focus);
+            if is_dense(&slide) && has_consecutive_run(&all_slides, slide.page_index, 3, is_dense) {
                 warning_messages.push(
-                    "[consecutive_dense_slides] 3 or more consecutive 'dense' slides detected; consider inserting a 'breathing' slide for pacing".to_string(),
+                    "[consecutive_dense_slides] 3 or more consecutive slides at page_rhythm 4-5; insert a level 1-2 page (one message) to let the audience breathe".to_string(),
+                );
+            }
+            if is_light(&slide) && has_consecutive_run(&all_slides, slide.page_index, 4, is_light) {
+                warning_messages.push(
+                    "[consecutive_light_slides] 4 or more consecutive slides at page_rhythm 1-2; the deck may feel thin, so put the evidence on a level 3-4 page".to_string(),
                 );
             }
             if let Some(ref lid) = slide.layout_id
-                && has_three_consecutive(&all_slides, slide.page_index, |s| {
+                && has_consecutive_run(&all_slides, slide.page_index, 3, |s| {
                     s.layout_id.as_deref() == Some(lid.as_str())
                 })
             {
@@ -1047,9 +1066,11 @@ impl RustPptxServer {
 }
 
 /// True when `target_page` sits in a run of 3+ contiguous pages that all match `pred`.
-fn has_three_consecutive(
+/// True when `target_page` sits in a run of at least `min_run` contiguous pages matching `pred`.
+fn has_consecutive_run(
     slides: &[SlideWithRevision],
     target_page: i64,
+    min_run: usize,
     pred: impl Fn(&Slide) -> bool,
 ) -> bool {
     let mut run = 0usize;
@@ -1066,7 +1087,7 @@ fn has_three_consecutive(
             if item.slide.page_index == target_page {
                 includes_target = true;
             }
-            if run >= 3 && includes_target {
+            if run >= min_run && includes_target {
                 return true;
             }
         } else {
@@ -1626,6 +1647,143 @@ mod tests {
             call_resp["result"]["structuredContent"]["reply"],
             "pong: hello"
         );
+    }
+
+    #[tokio::test]
+    async fn upsert_slide_scales_density_checks_by_page_rhythm() {
+        let app = test_app();
+        let mut next_id = 100;
+        let mut call = |name: &str, arguments: Value| {
+            next_id += 1;
+            json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            })
+        };
+        let warnings = |resp: &Value| -> Vec<String> {
+            resp["result"]["structuredContent"]["validation_warnings"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|w| w.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let has =
+            |ws: &[String], code: &str| ws.iter().any(|w| w.starts_with(&format!("[{code}]")));
+
+        let (_, created) = post_mcp(
+            &app,
+            call("create_project", json!({ "name": "Rhythm Deck" })),
+            None,
+        )
+        .await;
+        let project_id = created["result"]["structuredContent"]["project_id"]
+            .as_str()
+            .expect("project_id")
+            .to_string();
+        // 120 CJK chars: fine for level 3, too much for level 1, too little for level 4.
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><text x="80" y="300" font-size="20" font-family="Noto Sans JP">{}</text></svg>"#,
+            "あ".repeat(120)
+        );
+
+        let (_, p1) = post_mcp(
+            &app,
+            call(
+                "upsert_slide",
+                json!({ "project_id": project_id, "page_index": 1, "page_rhythm": 1, "svg_content": svg }),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(p1["result"]["structuredContent"]["page_rhythm"], 1, "{p1}");
+        assert!(has(&warnings(&p1), "text_wall"), "{p1}");
+
+        // Omitting page_rhythm keeps the stored level 1.
+        let (_, p1b) = post_mcp(
+            &app,
+            call(
+                "upsert_slide",
+                json!({ "project_id": project_id, "page_index": 1, "svg_content": svg }),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(
+            p1b["result"]["structuredContent"]["page_rhythm"], 1,
+            "{p1b}"
+        );
+        assert!(has(&warnings(&p1b), "text_wall"), "{p1b}");
+
+        // A layout's recommended level applies when none is given.
+        let (_, p2) = post_mcp(
+            &app,
+            call(
+                "upsert_slide",
+                json!({ "project_id": project_id, "page_index": 2, "layout_id": "builtin:content-comparison-table", "svg_content": svg }),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(p2["result"]["structuredContent"]["page_rhythm"], 4, "{p2}");
+        let w2 = warnings(&p2);
+        assert!(
+            has(&w2, "rhythm_underfilled") && !has(&w2, "text_wall"),
+            "{p2}"
+        );
+
+        // Legacy names are still accepted; out-of-range levels are rejected.
+        let (_, p3) = post_mcp(
+            &app,
+            call(
+                "upsert_slide",
+                json!({ "project_id": project_id, "page_index": 3, "page_rhythm": "breathing", "svg_content": svg }),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(p3["result"]["structuredContent"]["page_rhythm"], 2, "{p3}");
+        let (_, bad) = post_mcp(
+            &app,
+            call(
+                "upsert_slide",
+                json!({ "project_id": project_id, "page_index": 9, "page_rhythm": 7, "svg_content": svg }),
+            ),
+            None,
+        )
+        .await;
+        assert!(
+            bad.get("error").is_some() || bad["result"]["isError"] == true,
+            "level 7 must be rejected: {bad}"
+        );
+
+        // Four light pages in a row (levels 1, 2, 2, 1 at pages 3-6 with page 2 dense in between).
+        for page in [4, 5] {
+            let (_, resp) = post_mcp(
+                &app,
+                call(
+                    "upsert_slide",
+                    json!({ "project_id": project_id, "page_index": page, "page_rhythm": 2, "svg_content": svg }),
+                ),
+                None,
+            )
+            .await;
+            assert!(!has(&warnings(&resp), "consecutive_light_slides"), "{resp}");
+        }
+        let (_, p6) = post_mcp(
+            &app,
+            call(
+                "upsert_slide",
+                json!({ "project_id": project_id, "page_index": 6, "page_rhythm": 1, "svg_content": svg }),
+            ),
+            None,
+        )
+        .await;
+        assert!(has(&warnings(&p6), "consecutive_light_slides"), "{p6}");
     }
 
     #[tokio::test]

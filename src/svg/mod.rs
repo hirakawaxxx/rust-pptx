@@ -18,7 +18,10 @@ pub use chart::{
 };
 pub use preview::{RenderedPng, load_system_fontdb, render_svg_to_png};
 pub use table::{TableSpec, is_table_marker_group, parse_and_validate_table_group};
-pub use validator::{ALLOWED_ELEMENTS, ValidationError, ValidationReport, ViewBox, validate_svg};
+pub use validator::{
+    ALLOWED_ELEMENTS, ValidationError, ValidationReport, ViewBox, validate_svg,
+    validate_svg_with_rhythm,
+};
 
 /// Builds `usvg::Resolvers` that never loads remote files: it resolves `data:` URIs and, only
 /// when `allowed_base_dir` is set, local PNG/JPEG/GIF/WebP files strictly inside it (canonicalized).

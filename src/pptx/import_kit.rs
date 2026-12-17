@@ -124,11 +124,10 @@ pub fn import_pptx_kit_from_bytes(
         }
         let page_type = infer_page_type(idx, total_selected, &boxes);
         let page_rhythm = match page_type {
-            LayoutPageType::Cover | LayoutPageType::Section | LayoutPageType::Ending => {
-                PageRhythm::Anchor
-            }
-            LayoutPageType::Toc => PageRhythm::Breathing,
-            LayoutPageType::Content if boxes.len() <= 3 => PageRhythm::Breathing,
+            LayoutPageType::Cover | LayoutPageType::Section => PageRhythm::Statement,
+            LayoutPageType::Toc | LayoutPageType::Ending => PageRhythm::Focus,
+            LayoutPageType::Content if boxes.len() <= 3 => PageRhythm::Focus,
+            LayoutPageType::Content if boxes.len() <= 6 => PageRhythm::Standard,
             LayoutPageType::Content => PageRhythm::Dense,
         };
         let svg_content = render_wireframe_svg(&boxes);
