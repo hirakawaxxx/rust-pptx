@@ -1,8 +1,6 @@
 ---
 title: slideland 図解事例の分析と rust-pptx への提案
-kind: research
 status: final
-date: 2026-12-17
 related:
   - 2026-12-17-ppt-master-skill-comparison.md
 ---

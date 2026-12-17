@@ -1,8 +1,6 @@
 ---
 title: ppt-master 原本スキルと rust-pptx 同梱ガイドの比較
-kind: research
 status: final
-date: 2026-12-17
 related:
   - 2026-12-17-slideland-diagram-study.md
 ---

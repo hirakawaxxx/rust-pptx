@@ -1,10 +1,9 @@
 ---
 title: スキル文書を 1 フォルダで管理し、MCP とプラグインで丸ごと配信する
-kind: design
 status: accepted
-date: 2026-12-17
 related:
   - https://github.com/hirakawaxxx/rust-pptx/pull/90
+  - https://github.com/hirakawaxxx/rust-pptx/pull/93
   - ../research/2026-12-17-ppt-master-skill-comparison.md
 ---
 
@@ -22,8 +21,8 @@ related:
 1. `assets/skills/rust-pptx-deck/` を唯一の原本にする。`build.rs` がフォルダ内の全ファイル（階層・拡張子を問わない UTF-8 テキスト）を自動で埋め込む。
 2. 同じ中身を 4 経路で配る。`get_deck_guide`（`overview`・`index`・短い名前・相対パス）、`skill://rust-pptx-deck/<path>` リソース（全ファイルを列挙）、MCP Skills 拡張（`skills/list` / `skills/get`）、Claude Code プラグイン（`.claude-plugin/marketplace.json`。スキルフォルダを読み込み、`rust-pptx stdio` を起動）。
 3. MCP の `instructions` を `assets/mcp/instructions.md` に分ける。中身は必ず守るルールと「まず `get_deck_guide(topic: "overview")` を読む」だけ。3,600 字の上限はこのファイルにだけかける。
-4. ppt-master からの取り込みは `assets/skills/UPSTREAM.md` で管理する。固定したコミット（`d82568f`）と、ファイルごとの状態（ported / adapted / excluded と理由）を表にする。MIT の表記はスキル内の `NOTICE.md` に置く。
-5. `cargo test` で、全ファイルが SKILL.md から辿れること、リンク切れがないこと、ppt-master のスクリプト名が残っていないこと、UPSTREAM.md と各ファイルの upstream ヘッダーが一致することを確かめる。
+4. ppt-master からの取り込みは `assets/skills/UPSTREAM.md` で管理する。固定したコミット（`d82568f`）と、ファイルごとの状態（ported / adapted / excluded と理由）を表にする。出典の記録はこの表だけにする（各ファイルへのヘッダーは要らない）。MIT の表記はスキル内の `NOTICE.md` に置く。
+5. `cargo test` で、全ファイルが SKILL.md から辿れること、リンク切れがないこと、ppt-master のスクリプト名が残っていないこと、UPSTREAM.md の ported / adapted 行が実在するファイルを指すことを確かめる。
 
 ## 検討した他の案
 
