@@ -71,6 +71,13 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
     let mut added_sld_ids: Vec<(u32, String)> = Vec::new();
     let mut media_seq = 1usize;
 
+    // Final deck order, for `#slide-N` links: existing slides, then the appended ones.
+    let roster: Vec<String> = existing_slides
+        .iter()
+        .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
+        .chain((0..opts.appends.len()).map(|i| format!("slide{}.xml", next_slide_num + i)))
+        .collect();
+
     // 1. Apply 1-based page replacements
     let mut seen_pages = HashSet::new();
     for (page_index, slide_input) in &opts.replacements {
@@ -107,6 +114,7 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
             &converted.images,
             &converted.hyperlinks,
             &converted.charts,
+            &roster,
         )?;
 
         upsert_entry(
@@ -154,6 +162,7 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
             &converted.images,
             &converted.hyperlinks,
             &converted.charts,
+            &roster,
         )?;
 
         upsert_entry(

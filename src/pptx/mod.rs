@@ -452,6 +452,9 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
         ));
     }
 
+    let roster: Vec<String> = (1..=slides.len())
+        .map(|n| format!("slide{n}.xml"))
+        .collect();
     for (idx, PreparedSlide { converted, notes }) in slides.into_iter().enumerate() {
         let num = idx + 1;
         let notes_target = notes
@@ -463,6 +466,7 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
             &converted.images,
             &converted.hyperlinks,
             &converted.charts,
+            &roster,
         )?;
         entries.push((format!("ppt/slides/slide{num}.xml"), converted.xml));
         entries.push((format!("ppt/slides/_rels/slide{num}.xml.rels"), rels));
@@ -1074,12 +1078,14 @@ fn notes_master_rels_xml() -> Result<Vec<u8>> {
 
 /// Relationships of one slide: layout (`rId1`), optional notes (`rId2`), then images,
 /// external hyperlinks and charts with their own rel IDs.
+/// `slides` is the final deck order of slide part names (`slide3.xml`), for `#slide-N` jumps.
 pub(crate) fn slide_rels_xml(
     layout_target: &str,
     notes_target: Option<&str>,
     images: &[EmbeddedImage],
     hyperlinks: &[ExternalHyperlink],
     charts: &[EmbeddedChart],
+    slides: &[String],
 ) -> Result<Vec<u8>> {
     let mut owned: Vec<(&str, &'static str, String, Option<&'static str>)> =
         vec![("rId1", REL_SLIDE_LAYOUT, layout_target.to_string(), None)];
@@ -1095,6 +1101,17 @@ pub(crate) fn slide_rels_xml(
         ));
     }
     for link in hyperlinks {
+        if let Some(n) = link
+            .target_url
+            .strip_prefix('#')
+            .and_then(crate::svg::validator::slide_jump)
+        {
+            let target = slides.get(n - 1).with_context(|| {
+                format!("link #slide-{n} is past the last slide ({})", slides.len())
+            })?;
+            owned.push((&link.rel_id, REL_SLIDE, target.clone(), None));
+            continue;
+        }
         owned.push((
             &link.rel_id,
             REL_HYPERLINK,
@@ -1636,6 +1653,61 @@ mod tests {
             .expect("read slide1");
         assert!(slide1_xml.contains("<p:graphicFrame>"));
         assert!(slide1_xml.contains("http://schemas.openxmlformats.org/drawingml/2006/chart"));
+    }
+
+    #[test]
+    fn builds_formulas_and_slide_jump_links() {
+        let svg1 = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+            <text x="80" y="100" font-size="28" fill="#173B57">比率 <tspan data-pptx-inline-formula="\frac{a}{b}">a/b</tspan> と <a href="https://example.com"><tspan>出典</tspan></a></text>
+            <g data-pptx-replace-with="formula" data-x="100" data-y="200" data-width="800" data-height="120">
+                <metadata type="application/json">{"latex":"\\sqrt{x^2+y^2}","font_size":40,"color":"#173B57","align":"left"}</metadata>
+                <text x="100" y="260" font-size="40">√(x²+y²)</text>
+            </g>
+            <a href="#slide-2"><rect x="80" y="600" width="200" height="60" fill="#2563EB"/></a>
+        </svg>"##;
+        let svg2 = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><text x="80" y="100"><a href="#slide-1"><tspan>戻る</tspan></a></text></svg>"##;
+        for svg in [svg1, svg2] {
+            let report = crate::svg::validate_svg(svg);
+            assert!(report.valid, "{:?}", report.errors);
+        }
+        let slides: Vec<SlideInput> = [svg1, svg2]
+            .iter()
+            .map(|svg| SlideInput {
+                svg: svg.to_string(),
+                speaker_notes: None,
+            })
+            .collect();
+        let bytes = build_pptx_from_svgs(&slides, None, false).expect("build");
+        let mut archive = assert_all_xml_well_formed(bytes);
+        let mut read = |name: &str| {
+            let mut out = String::new();
+            archive
+                .by_name(name)
+                .unwrap()
+                .read_to_string(&mut out)
+                .unwrap();
+            out
+        };
+        let slide = read("ppt/slides/slide1.xml");
+        // Inline math box + block formula, each with a preview fallback.
+        assert_eq!(slide.matches("<mc:AlternateContent").count(), 2);
+        assert!(slide.contains(r#"<a14:m><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:f>"#));
+        assert!(slide.contains(r#"<m:oMathParaPr><m:jc m:val="left"/></m:oMathParaPr>"#));
+        assert!(slide.contains("<mc:Fallback><p:sp>"));
+        assert!(
+            slide.contains(r#"<a:hlinkClick r:id="rId1002" action="ppaction://hlinksldjump"/>"#)
+        );
+        let rels = read("ppt/slides/_rels/slide1.xml.rels");
+        assert!(rels.contains(r#"Id="rId1002" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slide2.xml""#));
+        assert!(rels.contains(r#"Target="https://example.com" TargetMode="External""#));
+        assert!(read("ppt/slides/_rels/slide2.xml.rels").contains(r#"Target="slide1.xml""#));
+
+        // A jump past the last slide fails the build.
+        let lone = vec![SlideInput {
+            svg: svg2.replace("#slide-1", "#slide-3"),
+            speaker_notes: None,
+        }];
+        assert!(build_pptx_from_svgs(&lone, None, false).is_err());
     }
 
     #[test]

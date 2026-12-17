@@ -13,7 +13,7 @@
 ## 3. 許可要素（MVP）
 | カテゴリ | 要素 | DrawingML 変換の扱い |
 |---|---|---|
-| 構造・メタデータ | `svg`, `defs`, `g`, `a`, `title`, `desc` | `<g>` はスタイルと `transform` を子要素へ継承、`<a href="https://...">` は DrawingML 外部リンク（`a:hlinkClick`）へ変換 |
+| 構造・メタデータ | `svg`, `defs`, `g`, `a`, `title`, `desc` | `<g>` はスタイルと `transform` を子要素へ継承、`<a href="https://...">` は DrawingML 外部リンク（`a:hlinkClick`）、`href="#slide-N"` はスライド内ジャンプへ変換（§5.6） |
 | 基本図形 | `rect`, `circle`, `ellipse` | ネイティブプリセット図形（`rect` / `roundRect` / `ellipse`、回転時は 3 次ベジェ曲線へ厳密変換） |
 | 線・パス | `line`, `polygon`, `polyline`, `path` | ネイティブカスタム図形（`a:custGeom`、楕円弧含む） |
 | テキスト | `text`, `tspan` | ネイティブテキストボックス（`p:sp txBox="1"` + `p:txBody`、全角/半角幅推定および独立 `tspan x/y` 対応） |
@@ -113,3 +113,12 @@ PowerPoint の 187 種のプリセット図形（`ST_ShapeType`）を、調整�
 **パターン塗り**: `<pattern data-pptx-pattern="プリセット名">` は DrawingML のプリセット模様（`pct5`〜`pct90`、`horz`、`vert`、`ltUpDiag`、`wdUpDiag`、`dkDnDiag`、`dashHorz`、`cross`、`diagCross`、`smCheck`、`lgGrid`、`dotGrid`、`smConfetti`、`horzBrick`、`weave`、`plaid`、`sphere`、`zigZag`、`wave`、`trellis` など全 54 種）になります。タイルの中身はプレビュー専用です。前景色と背景色は `data-pptx-fg` / `data-pptx-bg`、指定がなければ最初の `<rect>` の塗りを背景、その他の最初の線または塗りを前景とします。名前のない `<pattern>`、未知のプリセット名、`patternTransform` はエラーです。
 
 **文字の画像塗り**: `<pattern data-pptx-text-image-fill="stretch|tile">` の中に `<image>` を 1 つ置き、`<text fill="url(#id)">` で参照すると、文字を画像で塗れます（`a:blipFill`）。
+
+### 5.6 数式とリンク
+**数式（ブロック）**: `<g data-pptx-replace-with="formula" data-x data-y data-width data-height>` に `<metadata type="application/json">{"latex": "…", "font_size": 40, "color": "#173B57", "align": "left|center|right"}</metadata>` と、見た目用の通常の SVG（テキストや線）を入れます。PowerPoint 2010 以降では編集できる数式（Office Math）になり、ほかのアプリでは SVG のプレビューが表示されます。
+
+**数式（文中）**: `<text>` の中の `<tspan data-pptx-inline-formula="\frac{a}{b}">a/b</tspan>`。子要素と `x` / `y` / `dx` / `dy` を持たない `<tspan>` に限ります。
+
+**使える LaTeX**: `\frac` `\dfrac` `\binom` `\sqrt[n]{}`、上付き・下付き、`\sum` `\prod` `\int` などの大型演算子、`\lim` `\sin` `\log` などの関数と `\operatorname`、`\left…\middle…\right`、`\hat` `\bar` `\vec` などのアクセント、`\overline` `\underline`、`\text` `\mathrm` `\mathbf` `\mathbb` `\mathcal`、ギリシャ文字と主な記号、`\,` `\quad` などの空白、`matrix` / `pmatrix` / `bmatrix` / `Bmatrix` / `vmatrix` / `Vmatrix`、`cases`、`aligned`。外側の `$…$` などは外れます。未知のコマンド、`%` コメント、トップレベルの `\\` はエラーです。メタデータの JSON では `\` を `\\`、`&` を `&amp;` と書きます。
+
+**リンク**: `<a href="https://…">` で囲んだ図形はクリックでリンク先を開きます。`<text>` の中の `<a href="…"><tspan>…</tspan></a>` は、その文字だけのリンクになります。`href="#slide-N"`（1 始まり）はデッキ内の N 枚目へのジャンプです。`#slide-N` 以外の `#…` はエラー、デッキの枚数を超える N は出力時のエラーです。
