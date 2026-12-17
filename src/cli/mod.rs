@@ -5,8 +5,8 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use crate::pptx::{
-    RoundtripOptions, SlideInput, export_project_to_file_with_roundtrip, roundtrip_pptx_file,
-    write_minimal_pptx_file, write_pptx_from_svgs_with_options,
+    RoundtripOptions, SlideInput, export_project_to_file, roundtrip_pptx_file,
+    write_minimal_pptx_file, write_pptx_from_svgs,
 };
 use crate::store::Store;
 use crate::svg::{RenderOptions, render_svg_to_png, validate_svg};
@@ -275,7 +275,7 @@ fn run_build(
         }
         let store = Store::open_or_default(db_override)?;
         let base_str = base.map(|p| p.display().to_string());
-        let record = export_project_to_file_with_roundtrip(
+        let record = export_project_to_file(
             &store,
             project_id,
             &output.display().to_string(),
@@ -351,7 +351,7 @@ fn run_build(
         });
     }
 
-    write_pptx_from_svgs_with_options(&slides, output, native_charts)?;
+    write_pptx_from_svgs(&slides, output, native_charts)?;
     println!(
         "Built PPTX with {} slide(s) at {}",
         slides.len(),

@@ -342,8 +342,14 @@ async fn export_pptx_to_path(
     Json(payload): Json<ExportPathPayload>,
 ) -> ApiResult {
     let record = blocking(move || {
-        export_project_to_file(&*lock_store(&state)?, &project_id, &payload.output_path)
-            .map_err(|err| ApiError::bad_request(format!("PPTX export failed: {err}")))
+        export_project_to_file(
+            &*lock_store(&state)?,
+            &project_id,
+            &payload.output_path,
+            false,
+            None,
+        )
+        .map_err(|err| ApiError::bad_request(format!("PPTX export failed: {err}")))
     })
     .await?;
     Ok(Json(record).into_response())

@@ -767,7 +767,7 @@ impl RustPptxServer {
         let state = Arc::clone(&self.state);
         let record: ExportRecord = tokio::task::spawn_blocking(move || {
             let store = lock_store(&state)?;
-            crate::pptx::export_project_to_file_with_roundtrip(
+            crate::pptx::export_project_to_file(
                 &store,
                 &params.project_id,
                 &params.output_path,

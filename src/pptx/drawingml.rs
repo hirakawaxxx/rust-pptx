@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use quick_xml::Writer;
-use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use roxmltree::{Document, Node};
 use svgtypes::{
     Color, PathParser, PathSegment, PointsParser, TransformListParser, TransformListToken,
@@ -392,36 +392,11 @@ struct SlideBuilder<'a, 'b, 'c> {
     allowed_base_dir: Option<&'a Path>,
 }
 
-/// Converts a validated SVG slide document into PresentationML (`ppt/slides/slideN.xml`) bytes.
-pub fn svg_to_slide_xml(svg: &str) -> Result<Vec<u8>> {
-    Ok(svg_to_slide(svg, 1)?.xml)
-}
-
 /// Converts a validated SVG slide document into PresentationML XML and embedded media assets.
-/// Only `data:` URI images are allowed by default (fail-closed against local file reads).
-pub fn svg_to_slide(svg: &str, slide_index: usize) -> Result<ConvertedSlide> {
-    svg_to_slide_with_base(svg, slide_index, None)
-}
-
-/// Converts a validated SVG slide document, optionally allowing local `<image>` files strictly
-/// contained within `allowed_base_dir`.
-pub fn svg_to_slide_with_base(
-    svg: &str,
-    slide_index: usize,
-    allowed_base_dir: Option<&Path>,
-) -> Result<ConvertedSlide> {
-    let mut next_chart_index = 1usize;
-    svg_to_slide_with_options(
-        svg,
-        slide_index,
-        allowed_base_dir,
-        false,
-        &mut next_chart_index,
-    )
-}
-
-/// Converts a validated SVG slide document with optional native chart replacement.
-pub fn svg_to_slide_with_options(
+/// Only `data:` URI images are allowed unless `allowed_base_dir` is set, in which case local
+/// `<image>` files strictly inside it are embedded too. `native_charts` swaps chart marker groups
+/// for native PowerPoint charts numbered from `next_chart_index`.
+pub fn svg_to_slide(
     svg: &str,
     slide_index: usize,
     allowed_base_dir: Option<&Path>,
@@ -441,12 +416,7 @@ pub fn svg_to_slide_with_options(
     let view_box = parse_root_viewbox(root);
     let gradients = collect_gradients(root);
     let id_map = collect_nodes_by_id(root);
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    writer.write_event(Event::Decl(BytesDecl::new(
-        "1.0",
-        Some("UTF-8"),
-        Some("yes"),
-    )))?;
+    let mut writer = super::new_xml_writer()?;
 
     let mut sld = BytesStart::new("p:sld");
     sld.push_attribute(("xmlns:a", NS_DRAWINGML));
@@ -2769,7 +2739,7 @@ mod tests {
             "##
         );
 
-        let converted = svg_to_slide(&svg, 1).expect("convert slide");
+        let converted = svg_to_slide(&svg, 1, None, false, &mut 1).expect("convert slide");
         let xml = String::from_utf8(converted.xml).expect("utf-8 xml");
 
         assert!(xml.contains("<a:gradFill>"));
@@ -2805,7 +2775,9 @@ mod tests {
             </svg>
         "##;
 
-        let xml_bytes = svg_to_slide_xml(svg).expect("convert svg to slide xml");
+        let xml_bytes = svg_to_slide(svg, 1, None, false, &mut 1)
+            .expect("convert svg to slide xml")
+            .xml;
         let xml = String::from_utf8(xml_bytes).expect("utf-8 xml");
 
         assert!(xml.contains(r#"prst="rect""#));
@@ -2844,7 +2816,7 @@ mod tests {
             </svg>
         "##;
 
-        let converted = svg_to_slide(svg, 1).expect("convert slide");
+        let converted = svg_to_slide(svg, 1, None, false, &mut 1).expect("convert slide");
         let xml = String::from_utf8(converted.xml).expect("utf-8 xml");
 
         // <use> expanded badge at x=100 -> 952500 EMU
@@ -2899,7 +2871,7 @@ mod tests {
         let report = crate::svg::validate_svg(&svg);
         assert!(report.valid, "unexpected errors: {:?}", report.errors);
 
-        let converted = svg_to_slide(&svg, 1).expect("convert phase12 svg");
+        let converted = svg_to_slide(&svg, 1, None, false, &mut 1).expect("convert phase12 svg");
         let xml = String::from_utf8(converted.xml).expect("utf8 xml");
 
         // 1. 1x1 PNG in 400x100 slice box produces vertical <a:srcRect t=... b=...>
@@ -2915,10 +2887,14 @@ mod tests {
         assert!(xml.contains("Zero"));
 
         // Full PPTX package + postflight verification passes cleanly
-        let pptx = crate::pptx::build_pptx_from_svgs(&[crate::pptx::SlideInput {
-            svg,
-            speaker_notes: None,
-        }])
+        let pptx = crate::pptx::build_pptx_from_svgs(
+            &[crate::pptx::SlideInput {
+                svg,
+                speaker_notes: None,
+            }],
+            None,
+            false,
+        )
         .expect("build pptx with phase12 features");
         assert!(pptx.starts_with(b"PK\x03\x04"));
 

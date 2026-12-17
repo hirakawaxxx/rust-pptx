@@ -482,7 +482,7 @@ mod tests {
                 speaker_notes: None,
             },
         ];
-        let pptx_bytes = build_pptx_from_svgs(&slides).expect("build sample pptx");
+        let pptx_bytes = build_pptx_from_svgs(&slides, None, false).expect("build sample pptx");
 
         let store = Store::open_in_memory().expect("open store");
         let imported = import_pptx_kit_from_bytes(
