@@ -20,10 +20,11 @@
 | 画像 | `image` | `ppt/media/` 埋め込み + `<p:pic>`（PNG / JPEG / GIF の data URI または `project_dir` 内のローカルファイル） |
 | グラデーション・定義 | `linearGradient`, `radialGradient`, `stop`, `use` | `fill="url(#id)"` を `<a:gradFill>`、`<use href="#id">` を対象要素展開へ変換 |
 | Office プリセット図形 | `rect` / `g` に `data-pptx-preset` | 187 種の `<a:prstGeom>`（調整値付き、コネクタは `p:cxnSp`）へ変換（§5.2） |
+| 画像の切り抜き | `clipPath` | `<image clip-path>` を図形で切り抜いた画像（`ellipse` / `roundRect` / プリセット / 自由図形のピクチャ）へ変換（§5.3） |
 | 線端マーカー | `marker` | `marker-start` / `marker-end` を `<a:headEnd>` / `<a:tailEnd>` へ変換（§5.1） |
 
 ## 4. 禁止事項
-- 許可リスト外の要素: `foreignObject`, `script`, `style`, `filter`, `fe*`, `animate*`, `clipPath`, `mask`, `pattern`, `switch`, `iframe` 等。
+- 許可リスト外の要素: `foreignObject`, `script`, `style`, `filter`, `fe*`, `animate*`, `mask`, `pattern`, `switch`, `iframe` 等。
 - イベントハンドラ属性: `onclick`, `onload` など `on` で始まる属性全般。
 - `javascript:` スキームを含む `href` / `xlink:href`。
 
@@ -66,3 +67,16 @@ PowerPoint の 187 種のプリセット図形（`ST_ShapeType`）を、調整�
 - 文字は図形の中に入れず、別の `<text>` として重ねてください。
 - ppt-master の展開形式（`<g data-pptx-authoring="preset" data-pptx-prst="..." data-pptx-frame="..." data-pptx-av-*>`）もそのまま読み込めます。
 - 形状定義は Apache POI 5.4.1 の `presetShapeDefinitions.xml`（Apache License 2.0、`assets/presets/NOTICE.md`）を同梱しています。
+
+### 5.3 画像の切り抜き（`clip-path`）
+`clip-path="url(#id)"` は `<image>` の直接属性としてのみ使えます。`<defs>` 内の `<clipPath>` には図形を 1 つだけ入れてください（`<circle>` / `<ellipse>` / `<rect>`（`rx` 可）/ `<path>` / `<polygon>`）。`transform`・`clip-rule`・`fill-rule` は使えません。`clipPathUnits` は `userSpaceOnUse`（既定、画像と同じ座標系）か `objectBoundingBox`（0〜1）です。
+
+```xml
+<clipPath id="avatar"><circle cx="230" cy="200" r="120"/></clipPath>
+<image href="photo.png" x="80" y="80" width="300" height="240"
+       preserveAspectRatio="xMidYMid slice" clip-path="url(#avatar)"/>
+```
+
+- 画像は切り抜き形状の外接矩形にトリミング（`a:srcRect`）され、形状はピクチャの図形になります。円・楕円は `ellipse`、縦横の角丸が等しい `rect` は `roundRect`、角丸なしは `rect`、それ以外は自由図形（`a:custGeom`）です。PowerPoint の「図形に合わせてトリミング」と同じ構造なので、後から図形を差し替えられます。
+- プリセット図形でも切り抜けます: `<clipPath id="hex" data-pptx-preset="hexagon" data-pptx-frame="x y w h" data-pptx-adj="..."/>`（§5.2）。プレビュー用の `<path>` は保存時に自動で入ります。
+- 切り抜き形状が画像からはみ出す場合は、画像の範囲で切った自由図形になります。画像と重ならない切り抜きはエラーです。
