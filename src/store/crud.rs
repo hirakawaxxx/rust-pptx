@@ -5,11 +5,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::Store;
 use super::models::{
     CreateProjectInput, ExportRecord, PageRhythm, Project, ProjectSummary, RecordExportInput,
     Slide, SlideRevision, SlideWithRevision, UpsertSlideInput, ValidationStatus,
 };
+use super::{Store, text_conversion_error};
 
 pub(super) fn now_iso8601() -> String {
     let dur = SystemTime::now()
@@ -61,16 +61,8 @@ fn map_project(row: &Row<'_>) -> rusqlite::Result<Project> {
 
 fn map_slide_revision(row: &Row<'_>, offset: usize) -> rusqlite::Result<SlideRevision> {
     let status_str: String = row.get(offset + 5)?;
-    let validation_status = ValidationStatus::from_str(&status_str).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            offset + 5,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                err.to_string(),
-            )),
-        )
-    })?;
+    let validation_status = ValidationStatus::from_str(&status_str)
+        .map_err(|err| text_conversion_error(offset + 5, err))?;
 
     Ok(SlideRevision {
         id: row.get(offset)?,
@@ -89,19 +81,8 @@ pub(super) fn parse_opt_page_rhythm(
     col: usize,
     raw: Option<String>,
 ) -> rusqlite::Result<Option<PageRhythm>> {
-    raw.map(|s| {
-        PageRhythm::from_str(&s).map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(
-                col,
-                rusqlite::types::Type::Text,
-                Box::new(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    err.to_string(),
-                )),
-            )
-        })
-    })
-    .transpose()
+    raw.map(|s| PageRhythm::from_str(&s).map_err(|err| text_conversion_error(col, err)))
+        .transpose()
 }
 
 fn map_slide_with_revision(row: &Row<'_>) -> rusqlite::Result<SlideWithRevision> {
@@ -195,11 +176,7 @@ impl Store {
              ORDER BY updated_at DESC, created_at DESC",
         )?;
         let rows = stmt.query_map([], map_project)?;
-        let mut projects = Vec::new();
-        for row in rows {
-            projects.push(row?);
-        }
-        Ok(projects)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Lists all projects with slide/invalid/export counts and cover SVG in a single SQL query.
@@ -244,29 +221,7 @@ impl Store {
                 cover_svg: row.get(9)?,
             })
         })?;
-        let mut summaries = Vec::new();
-        for row in rows {
-            summaries.push(row?);
-        }
-        Ok(summaries)
-    }
-
-    /// Updates a project's `design_spec` and `updated_at`.
-    pub fn update_project_design_spec(
-        &self,
-        project_id: &str,
-        design_spec: Option<&str>,
-    ) -> Result<Project> {
-        let now = now_iso8601();
-        let affected = self.connection().execute(
-            "UPDATE projects SET design_spec = ?1, updated_at = ?2 WHERE id = ?3",
-            params![design_spec, now, project_id],
-        )?;
-        if affected == 0 {
-            bail!("project not found: {project_id}");
-        }
-        self.get_project(project_id)?
-            .ok_or_else(|| anyhow!("project disappeared after update: {project_id}"))
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Inserts or updates a slide at `(project_id, page_index)`, appending a new revision.
@@ -431,11 +386,7 @@ impl Store {
              ORDER BY s.page_index ASC",
         )?;
         let rows = stmt.query_map(params![project_id], map_slide_with_revision)?;
-        let mut slides = Vec::new();
-        for row in rows {
-            slides.push(row?);
-        }
-        Ok(slides)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Lists all revisions for a given slide ordered by `revision_no ASC`.
@@ -449,11 +400,7 @@ impl Store {
              ORDER BY revision_no ASC",
         )?;
         let rows = stmt.query_map(params![slide_id], |row| map_slide_revision(row, 0))?;
-        let mut revisions = Vec::new();
-        for row in rows {
-            revisions.push(row?);
-        }
-        Ok(revisions)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Switches a slide's active revision to an earlier `revision_no` without deleting history.
@@ -551,11 +498,7 @@ impl Store {
              ORDER BY exported_at DESC",
         )?;
         let rows = stmt.query_map(params![project_id], map_export_record)?;
-        let mut records = Vec::new();
-        for row in rows {
-            records.push(row?);
-        }
-        Ok(records)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
 
@@ -590,11 +533,6 @@ mod tests {
             .expect("p1 exists");
         assert_eq!(fetched.name, "Deck A");
         assert_eq!(fetched.canvas_format, "16:9");
-
-        let updated = store
-            .update_project_design_spec(&p1.id, Some("# Design Spec"))
-            .expect("update spec");
-        assert_eq!(updated.design_spec.as_deref(), Some("# Design Spec"));
 
         let listed = store.list_projects().expect("list projects");
         assert_eq!(listed.len(), 2);

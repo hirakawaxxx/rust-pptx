@@ -6,12 +6,12 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use crate::assets::design_kits::{builtin_brands, builtin_kits, builtin_layouts, is_builtin_id};
 
-use super::Store;
 use super::crud::{new_id, now_iso8601, parse_opt_page_rhythm};
 use super::models::{
     Brand, BrandTokens, Kit, KitSourceKind, Layout, LayoutPageType, LayoutSlot, SaveBrandInput,
     SaveKitInput, SaveLayoutInput,
 };
+use super::{Store, text_conversion_error};
 
 /// Extracts declared `data-pptx-bounds="x y w h"` slot frames from a layout SVG.
 pub fn extract_layout_slots(svg_content: &str) -> Vec<LayoutSlot> {
@@ -41,16 +41,8 @@ pub fn extract_layout_slots(svg_content: &str) -> Vec<LayoutSlot> {
 
 fn map_kit(row: &Row<'_>) -> rusqlite::Result<Kit> {
     let kind_raw: String = row.get(3)?;
-    let source_kind = KitSourceKind::from_str(&kind_raw).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            3,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                err.to_string(),
-            )),
-        )
-    })?;
+    let source_kind =
+        KitSourceKind::from_str(&kind_raw).map_err(|err| text_conversion_error(3, err))?;
     Ok(Kit {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -64,16 +56,8 @@ fn map_kit(row: &Row<'_>) -> rusqlite::Result<Kit> {
 
 fn map_brand(row: &Row<'_>) -> rusqlite::Result<Brand> {
     let tokens_raw: String = row.get(3)?;
-    let tokens: BrandTokens = serde_json::from_str(&tokens_raw).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            3,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                err.to_string(),
-            )),
-        )
-    })?;
+    let tokens: BrandTokens =
+        serde_json::from_str(&tokens_raw).map_err(|err| text_conversion_error(3, err))?;
     Ok(Brand {
         id: row.get(0)?,
         kit_id: row.get(1)?,
@@ -87,16 +71,8 @@ fn map_brand(row: &Row<'_>) -> rusqlite::Result<Brand> {
 
 fn map_layout(row: &Row<'_>) -> rusqlite::Result<Layout> {
     let pt_raw: String = row.get(3)?;
-    let page_type = LayoutPageType::from_str(&pt_raw).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            3,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                err.to_string(),
-            )),
-        )
-    })?;
+    let page_type =
+        LayoutPageType::from_str(&pt_raw).map_err(|err| text_conversion_error(3, err))?;
     let page_rhythm = parse_opt_page_rhythm(4, row.get(4)?)?;
     Ok(Layout {
         id: row.get(0)?,
@@ -108,6 +84,17 @@ fn map_layout(row: &Row<'_>) -> rusqlite::Result<Layout> {
         is_builtin: false,
         created_at: row.get(6)?,
     })
+}
+
+/// The id to save a user asset under: a new one when blank; built-in ids are read-only.
+fn user_asset_id(id: Option<String>, kind: &str) -> Result<String> {
+    match id {
+        Some(existing) if is_builtin_id(&existing) => {
+            bail!("cannot modify built-in {kind}: {existing}")
+        }
+        Some(existing) if !existing.trim().is_empty() => Ok(existing),
+        _ => Ok(new_id()),
+    }
 }
 
 impl Store {
@@ -147,13 +134,7 @@ impl Store {
         if input.source_kind == KitSourceKind::Builtin {
             bail!("cannot save user kit with source_kind=builtin");
         }
-        let id = match input.id {
-            Some(ref existing) if is_builtin_id(existing) => {
-                bail!("cannot modify built-in kit: {existing}")
-            }
-            Some(existing) if !existing.trim().is_empty() => existing,
-            _ => new_id(),
-        };
+        let id = user_asset_id(input.id, "kit")?;
         let now = now_iso8601();
         self.connection().execute(
             "INSERT INTO kits (id, name, description, source_kind, source_ref, created_at)
@@ -212,13 +193,7 @@ impl Store {
         if input.name.trim().is_empty() {
             bail!("brand name must not be empty");
         }
-        let id = match input.id {
-            Some(ref existing) if is_builtin_id(existing) => {
-                bail!("cannot modify built-in brand: {existing}")
-            }
-            Some(existing) if !existing.trim().is_empty() => existing,
-            _ => new_id(),
-        };
+        let id = user_asset_id(input.id, "brand")?;
         if let Some(ref kid) = input.kit_id
             && is_builtin_id(kid)
         {
@@ -293,13 +268,7 @@ impl Store {
         if input.name.trim().is_empty() {
             bail!("layout name must not be empty");
         }
-        let id = match input.id {
-            Some(ref existing) if is_builtin_id(existing) => {
-                bail!("cannot modify built-in layout: {existing}")
-            }
-            Some(existing) if !existing.trim().is_empty() => existing,
-            _ => new_id(),
-        };
+        let id = user_asset_id(input.id, "layout")?;
         if let Some(ref kid) = input.kit_id
             && is_builtin_id(kid)
         {
