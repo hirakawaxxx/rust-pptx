@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use quick_xml::escape::escape;
 
+use super::chart::{solid, solid_alpha};
 use crate::svg::{Border, Paragraph, TableCell, TableSpec};
 
 const PX_EMU: f64 = 9525.0;
@@ -23,16 +24,6 @@ fn split(total: i64, n: usize, weights: Option<&[f64]>) -> Vec<i64> {
         *last = (*last + total - used).max(1);
     }
     out
-}
-
-fn fill(hex: &str, opacity: Option<f64>) -> String {
-    match opacity {
-        Some(o) if o < 1.0 => format!(
-            r#"<a:solidFill><a:srgbClr val="{hex}"><a:alpha val="{}"/></a:srgbClr></a:solidFill>"#,
-            (o * 100000.0).round() as i64
-        ),
-        _ => format!(r#"<a:solidFill><a:srgbClr val="{hex}"/></a:solidFill>"#),
-    }
 }
 
 /// Character size in hundredths of a point from an SVG px size.
@@ -62,7 +53,7 @@ fn run(out: &mut String, text: &str, s: &RunStyle, font: Option<&str>) {
         } else {
             ""
         },
-        fill(s.color, None)
+        solid(s.color)
     );
     if let Some(f) = font {
         let f = escape(f);
@@ -86,9 +77,9 @@ fn border(tag: &str, side: Option<&Border>, color: &str, w: i64) -> String {
         Some(b) => format!(
             r#"<{tag} w="{}">{}</{tag}>"#,
             b.width.map_or(w, |px| (px * PX_EMU).round() as i64),
-            fill(b.color.as_deref().unwrap_or(color), None)
+            solid(b.color.as_deref().unwrap_or(color))
         ),
-        None => format!(r#"<{tag} w="{w}">{}</{tag}>"#, fill(color, None)),
+        None => format!(r#"<{tag} w="{w}">{}</{tag}>"#, solid(color)),
     }
 }
 
@@ -261,7 +252,10 @@ fn write_cell(
             out.push_str(&border(tag, side.as_ref(), color, border_w));
         }
     }
-    out.push_str(&fill(cell.fill.as_deref().unwrap_or(bg), cell.fill_opacity));
+    out.push_str(&solid_alpha(
+        cell.fill.as_deref().unwrap_or(bg),
+        cell.fill_opacity,
+    ));
     out.push_str("</a:tcPr></a:tc>");
 }
 

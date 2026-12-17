@@ -166,11 +166,11 @@ fn style_color(spec: &ChartSpec, pick: fn(&ChartStyle) -> &Option<String>) -> Op
     spec.style.as_ref().and_then(|s| pick(s).as_deref())
 }
 
-fn solid(hex: &str) -> String {
+pub(super) fn solid(hex: &str) -> String {
     format!(r#"<a:solidFill><a:srgbClr val="{hex}"/></a:solidFill>"#)
 }
 
-fn solid_alpha(hex: &str, opacity: Option<f64>) -> String {
+pub(super) fn solid_alpha(hex: &str, opacity: Option<f64>) -> String {
     match opacity {
         Some(o) if o < 1.0 => format!(
             r#"<a:solidFill><a:srgbClr val="{hex}"><a:alpha val="{}"/></a:srgbClr></a:solidFill>"#,
@@ -185,10 +185,6 @@ fn line(hex: &str, w: u32) -> String {
 }
 
 const NO_LINE: &str = "<a:ln><a:noFill/></a:ln>";
-
-fn num(v: f64) -> String {
-    v.to_string()
-}
 
 fn str_cache(items: &[&str]) -> String {
     let mut out = format!(r#"<c:strCache><c:ptCount val="{}"/>"#, items.len());
@@ -210,7 +206,7 @@ fn num_ref(f: &str, values: &[Option<f64>]) -> String {
     );
     for (i, v) in values.iter().enumerate() {
         if let Some(v) = v {
-            let _ = write!(out, r#"<c:pt idx="{i}"><c:v>{}</c:v></c:pt>"#, num(*v));
+            let _ = write!(out, r#"<c:pt idx="{i}"><c:v>{}</c:v></c:pt>"#, v);
         }
     }
     out + "</c:numCache></c:numRef>"
@@ -497,10 +493,10 @@ fn scaling(axis: Option<&ChartAxis>) -> String {
         }
     );
     if let Some(v) = axis.and_then(|a| a.maximum) {
-        let _ = write!(out, r#"<c:max val="{}"/>"#, num(v));
+        let _ = write!(out, r#"<c:max val="{v}"/>"#);
     }
     if let Some(v) = axis.and_then(|a| a.minimum) {
-        let _ = write!(out, r#"<c:min val="{}"/>"#, num(v));
+        let _ = write!(out, r#"<c:min val="{v}"/>"#);
     }
     out + "</c:scaling>"
 }
@@ -576,7 +572,7 @@ fn axis_xml(spec: &ChartSpec, a: AxisSpec) -> String {
         };
         let _ = write!(out, r#"<c:crossBetween val="{between}"/>"#);
         if let Some(u) = a.axis.and_then(|x| x.major_unit) {
-            let _ = write!(out, r#"<c:majorUnit val="{}"/>"#, num(u));
+            let _ = write!(out, r#"<c:majorUnit val="{u}"/>"#);
         }
     } else {
         out.push_str(r#"<c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/>"#);
@@ -1142,7 +1138,7 @@ fn sheet1_xml(sheet: &Sheet) -> String {
                     );
                 }
                 Cell::N(v) => {
-                    let _ = write!(out, r#"<c r="{at}"><v>{}</v></c>"#, num(*v));
+                    let _ = write!(out, r#"<c r="{at}"><v>{}</v></c>"#, v);
                 }
                 Cell::E => {}
             }
