@@ -241,6 +241,8 @@ cargo test --locked
 cargo audit
 ```
 
+設計ドキュメントと調査レポートは [`devdocs/`](devdocs/README.md) にあります。
+
 </details>
 
 ## ライセンス

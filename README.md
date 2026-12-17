@@ -241,6 +241,8 @@ cargo test --locked
 cargo audit
 ```
 
+Design docs and research reports live in [`devdocs/`](devdocs/README.md).
+
 </details>
 
 ## License
