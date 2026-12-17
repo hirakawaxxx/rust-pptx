@@ -1,7 +1,7 @@
 ---
 title: スキル文書を 1 フォルダで管理し、MCP とプラグインで丸ごと配信する
 kind: design
-status: proposed
+status: accepted
 date: 2026-12-17
 related:
   - https://github.com/hirakawaxxx/rust-pptx/pull/90

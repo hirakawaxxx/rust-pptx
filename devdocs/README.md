@@ -27,7 +27,7 @@ rust-pptx の設計ドキュメントと調査レポートの置き場です。�
 
 | 日付 | 題名 | status |
 |---|---|---|
-| 2026-12-17 | [スキル文書を 1 フォルダで管理し、MCP とプラグインで丸ごと配信する](design/2026-12-17-skill-docs-delivery.md) | proposed |
+| 2026-12-17 | [スキル文書を 1 フォルダで管理し、MCP とプラグインで丸ごと配信する](design/2026-12-17-skill-docs-delivery.md) | accepted |
 
 ## 調査レポート
 
