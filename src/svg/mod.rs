@@ -16,8 +16,8 @@ use resvg::usvg::{
 };
 
 pub use chart::{
-    ChartBounds, ChartSeries, ChartSpec, ChartType, is_chart_marker_group, normalize_hex_color,
-    parse_and_validate_chart_group,
+    ChartAxis, ChartBounds, ChartSeries, ChartSpec, ChartStyle, ChartType, DataLabels,
+    is_chart_marker_group, normalize_hex_color, parse_and_validate_chart_group,
 };
 pub use preview::{RenderedPng, load_system_fontdb, render_svg_to_png};
 pub use table::{TableSpec, is_table_marker_group, parse_and_validate_table_group};

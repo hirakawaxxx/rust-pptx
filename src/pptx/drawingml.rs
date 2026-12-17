@@ -14,7 +14,7 @@ use svgtypes::{
     Color, PathParser, PathSegment, PointsParser, TransformListParser, TransformListToken,
 };
 
-use super::chart::{EmbeddedChart, NS_CHART, build_chart_assets};
+use super::chart::{EmbeddedChart, NS_CHART, NS_CHARTEX, build_chart_assets};
 use super::{
     NS_DOC_RELS, NS_DRAWINGML, NS_PRESENTATIONML, SLIDE_HEIGHT_16_9_EMU, SLIDE_WIDTH_16_9_EMU,
 };
@@ -2239,11 +2239,16 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
 
         self.writer
             .write_event(Event::Start(BytesStart::new("a:graphic")))?;
+        let (uri, tag, prefix) = if spec.chart_type.is_chartex() {
+            (NS_CHARTEX, "cx:chart", "xmlns:cx")
+        } else {
+            (NS_CHART, "c:chart", "xmlns:c")
+        };
         let mut gd = BytesStart::new("a:graphicData");
-        gd.push_attribute(("uri", NS_CHART));
+        gd.push_attribute(("uri", uri));
         self.writer.write_event(Event::Start(gd))?;
-        let mut chart_el = BytesStart::new("c:chart");
-        chart_el.push_attribute(("xmlns:c", NS_CHART));
+        let mut chart_el = BytesStart::new(tag);
+        chart_el.push_attribute((prefix, uri));
         chart_el.push_attribute(("xmlns:r", NS_DOC_RELS));
         chart_el.push_attribute(("r:id", rel_id.as_str()));
         self.writer.write_event(Event::Empty(chart_el))?;

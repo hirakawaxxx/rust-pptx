@@ -8,9 +8,9 @@ use zip::ZipArchive;
 use super::chart::EmbeddedChart;
 use super::drawingml::{EmbeddedImage, svg_to_slide};
 use super::{
-    CT_CHART, CT_SLIDE, CT_XLSX, REL_NOTES_SLIDE, REL_SLIDE, REL_SLIDE_LAYOUT, SlideInput,
-    chart_part_entries, resolve_ooxml_rel_target, slide_rels_xml, verify_embedded_xlsx,
-    verify_rels, write_bytes_to_file, write_zip_entries,
+    CT_SLIDE, CT_XLSX, REL_NOTES_SLIDE, REL_SLIDE, REL_SLIDE_LAYOUT, SlideInput,
+    resolve_ooxml_rel_target, slide_rels_xml, verify_embedded_xlsx, verify_rels,
+    write_bytes_to_file, write_zip_entries,
 };
 
 /// Options for replacing or appending slides in an existing `.pptx` archive.
@@ -415,10 +415,9 @@ fn register_slide_assets(
         );
     }
     for chart in charts {
-        let parts = chart_part_entries(chart)?;
-        new_overrides.push((format!("/{}", parts[0].0), CT_CHART));
+        new_overrides.extend(chart.overrides());
         new_defaults.insert("xlsx", CT_XLSX);
-        for (path, bytes) in parts {
+        for (path, bytes) in chart.into_parts()? {
             upsert_entry(entries, index_by_path, path, bytes);
         }
     }

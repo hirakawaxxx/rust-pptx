@@ -16,7 +16,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::store::{ExportRecord, RecordExportInput, SlideWithRevision, Store, ValidationStatus};
-use chart::{EmbeddedChart, REL_CHART, chart_rels_xml};
+use chart::EmbeddedChart;
 
 pub use drawingml::{ConvertedSlide, EmbeddedImage, ExternalHyperlink, svg_to_slide};
 pub use roundtrip::{RoundtripOptions, roundtrip_pptx_bytes, roundtrip_pptx_file};
@@ -42,8 +42,6 @@ pub(crate) const NS_PRESENTATIONML: &str =
 
 pub(crate) const CT_SLIDE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
-pub(crate) const CT_CHART: &str =
-    "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 pub(crate) const CT_XLSX: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -375,23 +373,23 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
     let has_notes = !notes_indices.is_empty();
 
     let mut media_types: BTreeMap<&'static str, &'static str> = BTreeMap::new();
-    let mut chart_indices: Vec<usize> = Vec::new();
+    let mut chart_overrides: Vec<(String, &'static str)> = Vec::new();
     for slide in &slides {
         for img in &slide.converted.images {
             media_types.insert(img.extension, img.content_type);
         }
         for chart in &slide.converted.charts {
-            chart_indices.push(chart.chart_index);
+            chart_overrides.extend(chart.overrides());
         }
     }
-    if !chart_indices.is_empty() {
+    if !chart_overrides.is_empty() {
         media_types.insert("xlsx", CT_XLSX);
     }
 
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         (
             "[Content_Types].xml".to_string(),
-            content_types_xml(slide_count, &notes_indices, &chart_indices, &media_types)?,
+            content_types_xml(slide_count, &notes_indices, &chart_overrides, &media_types)?,
         ),
         ("_rels/.rels".to_string(), root_rels_xml()?),
         (
@@ -473,7 +471,7 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
         }
 
         for chart in converted.charts {
-            entries.extend(chart_part_entries(chart)?);
+            entries.extend(chart.into_parts()?);
         }
 
         if let Some(notes_text) = &notes {
@@ -894,7 +892,7 @@ fn write_relationships_ext(rels: &[(&str, &str, &str, Option<&str>)]) -> Result<
 fn content_types_xml(
     slide_count: usize,
     notes_indices: &[usize],
-    chart_indices: &[usize],
+    chart_overrides: &[(String, &'static str)],
     media_types: &BTreeMap<&'static str, &'static str>,
 ) -> Result<Vec<u8>> {
     let mut writer = new_xml_writer()?;
@@ -983,9 +981,7 @@ fn content_types_xml(
         }
     }
 
-    for &i in chart_indices {
-        overrides.push((format!("/ppt/charts/chart{i}.xml"), CT_CHART));
-    }
+    overrides.extend(chart_overrides.iter().cloned());
 
     for (part_name, content_type) in overrides {
         let mut el = BytesStart::new("Override");
@@ -1108,7 +1104,7 @@ pub(crate) fn slide_rels_xml(
     for chart in charts {
         owned.push((
             &chart.rel_id,
-            REL_CHART,
+            chart.rel_type(),
             format!("../charts/chart{}.xml", chart.chart_index),
             None,
         ));
@@ -1118,22 +1114,6 @@ pub(crate) fn slide_rels_xml(
         .map(|(id, rel_type, target, mode)| (*id, *rel_type, target.as_str(), *mode))
         .collect();
     write_relationships_ext(&borrowed)
-}
-
-/// The three package parts of an embedded chart: chart XML, its rels, and the workbook.
-pub(crate) fn chart_part_entries(chart: EmbeddedChart) -> Result<[(String, Vec<u8>); 3]> {
-    let n = chart.chart_index;
-    Ok([
-        (format!("ppt/charts/chart{n}.xml"), chart.chart_xml),
-        (
-            format!("ppt/charts/_rels/chart{n}.xml.rels"),
-            chart_rels_xml(n)?,
-        ),
-        (
-            format!("ppt/embeddings/Microsoft_Excel_Worksheet{n}.xlsx"),
-            chart.xlsx_bytes,
-        ),
-    ])
 }
 
 fn notes_slide_rels_xml(slide_num: usize) -> Result<Vec<u8>> {
@@ -1655,5 +1635,71 @@ mod tests {
             .expect("read slide1");
         assert!(slide1_xml.contains("<p:graphicFrame>"));
         assert!(slide1_xml.contains("http://schemas.openxmlformats.org/drawingml/2006/chart"));
+    }
+
+    #[test]
+    fn builds_combo_and_chartex_charts_with_their_parts() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+            <g data-pptx-replace-with="chart" data-x="60" data-y="120" data-width="560" data-height="420">
+                <metadata type="application/json">
+                    {"type":"combo","categories":["Q1","Q2"],"series":[{"name":"売上","type":"column","values":[30,40]},{"name":"率","type":"line","axis":"secondary","values":[0.1,null]}],"axes":{"secondary_value":{"number_format":"0%"}}}
+                </metadata>
+            </g>
+            <g data-pptx-replace-with="chart" data-x="660" data-y="120" data-width="560" data-height="420">
+                <metadata type="application/json">
+                    {"type":"waterfall","title":"増減","categories":["期首","増","期末"],"values":[100,20,120],"subtotals":[0,2],"style":{"colors":["#0F766E"]}}
+                </metadata>
+            </g>
+        </svg>"##;
+        let slides = vec![SlideInput {
+            svg: svg.to_string(),
+            speaker_notes: None,
+        }];
+        let bytes = build_pptx_from_svgs(&slides, None, true).expect("build");
+        let mut archive = assert_all_xml_well_formed(bytes);
+        let mut read = |name: &str| {
+            let mut out = String::new();
+            archive
+                .by_name(name)
+                .unwrap_or_else(|_| panic!("{name}"))
+                .read_to_string(&mut out)
+                .unwrap();
+            out
+        };
+
+        let combo = read("ppt/charts/chart1.xml");
+        assert!(combo.contains("<c:barChart>") && combo.contains("<c:lineChart>"));
+        assert!(combo.contains(r#"<c:axId val="100004"/>"#));
+        assert!(combo.contains(r#"<c:crosses val="max"/>"#));
+        assert!(combo.contains(r#"formatCode="0%""#));
+        // The null value leaves a gap: one cached point for the line.
+        assert!(
+            combo.contains(
+                r#"<c:ptCount val="2"/><c:pt idx="0"><c:v>0.1</c:v></c:pt></c:numCache>"#
+            )
+        );
+
+        let cx = read("ppt/charts/chart2.xml");
+        assert!(cx.starts_with("<?xml") && cx.contains("<cx:chartSpace"));
+        assert!(cx.contains(r#"layoutId="waterfall""#));
+        assert!(cx.contains(r#"<cx:subtotals><cx:idx val="0"/><cx:idx val="2"/></cx:subtotals>"#));
+        assert!(read("ppt/charts/colors2.xml").contains(r#"<a:srgbClr val="0F766E"/>"#));
+        assert!(read("ppt/charts/style2.xml").contains("<cs:chartStyle"));
+        let rels = read("ppt/charts/_rels/chart2.xml.rels");
+        assert!(rels.contains("chartStyle") && rels.contains("chartColorStyle"));
+
+        let types = read("[Content_Types].xml");
+        assert!(types.contains(
+            r#"PartName="/ppt/charts/chart2.xml" ContentType="application/vnd.ms-office.chartex+xml""#
+        ));
+        assert!(types.contains(r#"PartName="/ppt/charts/style2.xml""#));
+        let slide_rels = read("ppt/slides/_rels/slide1.xml.rels");
+        assert!(
+            slide_rels.contains("http://schemas.microsoft.com/office/2014/relationships/chartEx")
+        );
+        let slide = read("ppt/slides/slide1.xml");
+        assert!(slide.contains(
+            r#"<cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex""#
+        ));
     }
 }

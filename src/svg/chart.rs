@@ -5,12 +5,46 @@ use serde::{Deserialize, Serialize};
 use svgtypes::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum ChartType {
     Column,
     Bar,
     Line,
+    Area,
     Pie,
+    Doughnut,
+    PieOfPie,
+    BarOfPie,
+    Radar,
+    RadarMarkers,
+    RadarFilled,
+    Scatter,
+    Bubble,
+    Combo,
+    Stock,
+    Treemap,
+    Sunburst,
+    Histogram,
+    Pareto,
+    BoxWhisker,
+    Waterfall,
+    Funnel,
+}
+
+impl ChartType {
+    /// Office 2016 chart families written as `cx:chartSpace` (ChartEx) parts.
+    pub fn is_chartex(self) -> bool {
+        use ChartType::*;
+        matches!(
+            self,
+            Treemap | Sunburst | Histogram | Pareto | BoxWhisker | Waterfall | Funnel
+        )
+    }
+
+    fn is_pie_family(self) -> bool {
+        use ChartType::*;
+        matches!(self, Pie | Doughnut | PieOfPie | BarOfPie)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -21,24 +55,155 @@ pub struct ChartBounds {
     pub height: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChartSeries {
+    #[serde(default)]
     pub name: String,
-    pub values: Vec<f64>,
+    /// Category values; `null` leaves a gap.
+    #[serde(default)]
+    pub values: Vec<Option<f64>>,
     #[serde(default)]
     pub color: Option<String>,
+    /// Per-point colors (`null` keeps the series color).
+    #[serde(default)]
+    pub point_colors: Vec<Option<String>>,
+    /// Combo only: `column` / `line` / `area`.
+    #[serde(default, rename = "type")]
+    pub series_type: Option<ChartType>,
+    /// Combo only: `"secondary"` plots against a right-hand value axis.
+    #[serde(default)]
+    pub axis: Option<String>,
+    /// Area fill opacity `0..1`.
+    #[serde(default)]
+    pub fill_opacity: Option<f64>,
+    /// Scatter / bubble coordinates and bubble sizes.
+    #[serde(default)]
+    pub x: Vec<f64>,
+    #[serde(default)]
+    pub y: Vec<f64>,
+    #[serde(default)]
+    pub size: Vec<f64>,
+    /// Box & whisker: optional category per value.
+    #[serde(default)]
+    pub categories: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChartAxis {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub minimum: Option<f64>,
+    #[serde(default)]
+    pub maximum: Option<f64>,
+    #[serde(default)]
+    pub major_unit: Option<f64>,
+    #[serde(default)]
+    pub number_format: Option<String>,
+    #[serde(default)]
+    pub reverse: bool,
+    #[serde(default)]
+    pub visible: Option<bool>,
+    #[serde(default)]
+    pub major_gridlines: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChartAxes {
+    #[serde(default)]
+    pub category: Option<ChartAxis>,
+    #[serde(default)]
+    pub value: Option<ChartAxis>,
+    #[serde(default)]
+    pub secondary_value: Option<ChartAxis>,
+    /// Scatter / bubble horizontal and vertical value axes.
+    #[serde(default)]
+    pub x: Option<ChartAxis>,
+    #[serde(default)]
+    pub y: Option<ChartAxis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DataLabels {
+    On(bool),
+    Detailed {
+        #[serde(default)]
+        position: Option<String>,
+        #[serde(default)]
+        number_format: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChartStyle {
+    /// Series (or pie slice / ChartEx tile) palette, in order.
+    #[serde(default)]
+    pub colors: Vec<String>,
+    #[serde(default)]
+    pub text_color: Option<String>,
+    #[serde(default)]
+    pub axis_color: Option<String>,
+    #[serde(default)]
+    pub grid_color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChartSpec {
     #[serde(rename = "type")]
     pub chart_type: ChartType,
     #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub categories: Vec<String>,
+    #[serde(default)]
     pub series: Vec<ChartSeries>,
     #[serde(default)]
     pub bounds: Option<ChartBounds>,
+    /// `clustered` / `stacked` / `percentStacked` (column, bar); `standard` /
+    /// `stacked` / `percentStacked` (line, area).
+    #[serde(default)]
+    pub grouping: Option<String>,
+    #[serde(default)]
+    pub gap_width: Option<u32>,
+    #[serde(default)]
+    pub overlap: Option<i32>,
+    /// Doughnut hole, percent `10..=90`.
+    #[serde(default)]
+    pub hole_size: Option<u32>,
+    /// Line: `lineMarker` (default) or `line`.
+    #[serde(default)]
+    pub line_style: Option<String>,
+    /// Scatter: `marker` (default) / `lineMarker` / `line` / `smoothMarker` / `smooth`.
+    #[serde(default)]
+    pub scatter_style: Option<String>,
+    #[serde(default)]
+    pub data_labels: Option<DataLabels>,
+    #[serde(default)]
+    pub axes: Option<ChartAxes>,
+    #[serde(default)]
+    pub show_legend: Option<bool>,
+    /// `bottom` (default) / `top` / `left` / `right`.
+    #[serde(default)]
+    pub legend_position: Option<String>,
+    #[serde(default)]
+    pub style: Option<ChartStyle>,
+    /// ChartEx data: histogram / pareto / waterfall / funnel / treemap / sunburst values.
+    #[serde(default)]
+    pub values: Vec<f64>,
+    /// Treemap / sunburst: `levels[level][point]`, top level first.
+    #[serde(default)]
+    pub levels: Vec<Vec<String>>,
+    /// Waterfall: indices drawn as totals.
+    #[serde(default)]
+    pub subtotals: Vec<usize>,
 }
 
 /// Returns true when the node is `<g data-pptx-replace-with="chart">`.
@@ -88,45 +253,271 @@ pub fn parse_and_validate_chart_group(
     let mut spec: ChartSpec = serde_json::from_str(raw_json.trim())
         .map_err(|err| format!("invalid chart JSON metadata: {err}"))?;
 
-    if spec.categories.is_empty() {
-        return Err("chart categories must not be empty".to_string());
-    }
-    if spec.series.is_empty() {
-        return Err("chart series must not be empty".to_string());
-    }
-    if spec.chart_type == ChartType::Pie && spec.series.len() != 1 {
-        return Err("pie chart requires exactly 1 series".to_string());
-    }
-
-    for (idx, series) in spec.series.iter_mut().enumerate() {
-        if series.values.len() != spec.categories.len() {
-            return Err(format!(
-                "series[{idx}] ({:?}) has {} values but {} categories",
-                series.name,
-                series.values.len(),
-                spec.categories.len()
-            ));
-        }
-        if series.values.iter().any(|v| !v.is_finite()) {
-            return Err(format!(
-                "series[{idx}] ({:?}) contains non-finite value",
-                series.name
-            ));
-        }
-        if let Some(color) = series.color.as_deref() {
-            let hex = normalize_hex_color(color).ok_or_else(|| {
-                format!(
-                    "series[{idx}] ({:?}) has invalid color {color:?}",
-                    series.name
-                )
-            })?;
-            series.color = Some(hex);
-        }
-    }
+    validate_spec(&mut spec)?;
 
     let bounds = resolve_chart_bounds(node, spec.bounds)?;
     spec.bounds = Some(bounds);
     Ok((spec, bounds))
+}
+
+fn color(raw: &str, what: &str) -> Result<String, String> {
+    normalize_hex_color(raw).ok_or_else(|| format!("{what} has invalid color {raw:?}"))
+}
+
+fn one_of(value: Option<&str>, allowed: &[&str], what: &str) -> Result<(), String> {
+    match value {
+        Some(v) if !allowed.contains(&v) => Err(format!("{what} must be one of {allowed:?}")),
+        _ => Ok(()),
+    }
+}
+
+fn finite(values: &[f64], what: &str) -> Result<(), String> {
+    if values.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(format!("{what} contains a non-finite value"))
+    }
+}
+
+/// Data-label positions PowerPoint accepts per plot, keyed by the payload names.
+fn label_positions(chart_type: ChartType, grouping: Option<&str>) -> &'static [&'static str] {
+    match chart_type {
+        ChartType::Column | ChartType::Bar if matches!(grouping, None | Some("clustered")) => {
+            &["outside_end", "inside_end", "inside_base", "center"]
+        }
+        ChartType::Column | ChartType::Bar => &["inside_end", "inside_base", "center"],
+        ChartType::Line => &["above", "below", "center", "left", "right"],
+        _ => &[],
+    }
+}
+
+/// Checks the payload shape for its chart type and normalizes every color to `RRGGBB`.
+fn validate_spec(spec: &mut ChartSpec) -> Result<(), String> {
+    use ChartType::*;
+    let t = spec.chart_type;
+
+    if let Some(style) = spec.style.as_mut() {
+        for c in style.colors.iter_mut() {
+            *c = color(c, "style.colors")?;
+        }
+        for (name, slot) in [
+            ("text_color", &mut style.text_color),
+            ("axis_color", &mut style.axis_color),
+            ("grid_color", &mut style.grid_color),
+        ] {
+            if let Some(c) = slot.as_mut() {
+                *c = color(c, &format!("style.{name}"))?;
+            }
+        }
+    }
+    one_of(
+        spec.legend_position.as_deref(),
+        &["bottom", "top", "left", "right"],
+        "legend_position",
+    )?;
+    if spec.hole_size.is_some_and(|h| !(10..=90).contains(&h)) {
+        return Err("hole_size must be 10..=90".into());
+    }
+    if spec.gap_width.is_some_and(|g| g > 500) {
+        return Err("gap_width must be 0..=500".into());
+    }
+    if spec.overlap.is_some_and(|o| !(-100..=100).contains(&o)) {
+        return Err("overlap must be -100..=100".into());
+    }
+    one_of(
+        spec.line_style.as_deref(),
+        &["line", "lineMarker"],
+        "line_style",
+    )?;
+    one_of(
+        spec.scatter_style.as_deref(),
+        &["marker", "lineMarker", "line", "smoothMarker", "smooth"],
+        "scatter_style",
+    )?;
+    let grouping = spec.grouping.as_deref();
+    match t {
+        Column | Bar => one_of(
+            grouping,
+            &["clustered", "stacked", "percentStacked"],
+            "grouping",
+        )?,
+        Line | Area => one_of(
+            grouping,
+            &["standard", "stacked", "percentStacked"],
+            "grouping",
+        )?,
+        _ if grouping.is_some() => return Err(format!("grouping is not supported on {t:?}")),
+        _ => {}
+    }
+    if let Some(axes) = &spec.axes {
+        for axis in [
+            &axes.category,
+            &axes.value,
+            &axes.secondary_value,
+            &axes.x,
+            &axes.y,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let bounds = [axis.minimum, axis.maximum, axis.major_unit];
+            finite(&bounds.into_iter().flatten().collect::<Vec<_>>(), "axes")?;
+            if axis.major_unit.is_some_and(|u| u <= 0.0) {
+                return Err("axes major_unit must be positive".into());
+            }
+        }
+    }
+    if let Some(DataLabels::Detailed { position, .. }) = &spec.data_labels {
+        let plots: Vec<ChartType> = if t == Combo {
+            spec.series.iter().filter_map(|s| s.series_type).collect()
+        } else {
+            vec![t]
+        };
+        for plot in plots {
+            if !matches!(plot, Column | Bar | Line | Area) {
+                return Err(format!("data_labels are not supported on {t:?}"));
+            }
+            one_of(
+                position.as_deref(),
+                label_positions(plot, grouping),
+                &format!("data_labels.position for {plot:?}"),
+            )?;
+        }
+    } else if spec.data_labels == Some(DataLabels::On(true))
+        && !matches!(t, Column | Bar | Line | Area | Combo)
+    {
+        return Err(format!("data_labels are not supported on {t:?}"));
+    }
+
+    for (idx, series) in spec.series.iter_mut().enumerate() {
+        let what = format!("series[{idx}] ({:?})", series.name);
+        if let Some(c) = series.color.as_mut() {
+            *c = color(c, &what)?;
+        }
+        for c in series.point_colors.iter_mut().flatten() {
+            *c = color(c, &what)?;
+        }
+        finite(
+            &series.values.iter().flatten().copied().collect::<Vec<_>>(),
+            &what,
+        )?;
+        finite(&series.x, &what)?;
+        finite(&series.y, &what)?;
+        finite(&series.size, &what)?;
+        if series
+            .fill_opacity
+            .is_some_and(|o| !(0.0..=1.0).contains(&o))
+        {
+            return Err(format!("{what} fill_opacity must be 0..=1"));
+        }
+        if t == Combo {
+            if !matches!(series.series_type, Some(Column | Line | Area)) {
+                return Err(format!(
+                    "{what} needs type column, line or area in a combo chart"
+                ));
+            }
+            one_of(
+                series.axis.as_deref(),
+                &["primary", "secondary"],
+                &format!("{what} axis"),
+            )?;
+        } else if series.series_type.is_some() || series.axis.is_some() {
+            return Err(format!(
+                "{what}: type/axis are only allowed in combo charts"
+            ));
+        }
+    }
+
+    let n_series = spec.series.len();
+    match t {
+        Scatter | Bubble => {
+            if n_series == 0 {
+                return Err("chart series must not be empty".into());
+            }
+            for (idx, s) in spec.series.iter().enumerate() {
+                let sizes_ok = if t == Bubble {
+                    s.size.len() == s.x.len()
+                } else {
+                    s.size.is_empty()
+                };
+                if s.x.is_empty() || s.x.len() != s.y.len() || !sizes_ok {
+                    return Err(format!(
+                        "series[{idx}] needs equally long non-empty x and y{}",
+                        if t == Bubble { " and size" } else { "" }
+                    ));
+                }
+            }
+        }
+        Histogram => {
+            if spec.values.is_empty() {
+                return Err("histogram needs non-empty values".into());
+            }
+        }
+        Pareto | Waterfall | Funnel => {
+            if spec.values.is_empty() || spec.values.len() != spec.categories.len() {
+                return Err(format!(
+                    "{t:?} needs equally long non-empty categories and values"
+                ));
+            }
+            if spec.subtotals.iter().any(|&i| i >= spec.values.len()) {
+                return Err("subtotals index is out of range".into());
+            }
+        }
+        Treemap | Sunburst => {
+            if spec.values.is_empty()
+                || spec.levels.is_empty()
+                || spec.levels.iter().any(|l| l.len() != spec.values.len())
+            {
+                return Err(format!(
+                    "{t:?} needs values and levels[level][point] of the same length"
+                ));
+            }
+        }
+        BoxWhisker => {
+            if n_series == 0 {
+                return Err("chart series must not be empty".into());
+            }
+            for (idx, s) in spec.series.iter().enumerate() {
+                if s.values.is_empty() || s.values.iter().any(Option::is_none) {
+                    return Err(format!("series[{idx}] needs non-empty numeric values"));
+                }
+                if !s.categories.is_empty() && s.categories.len() != s.values.len() {
+                    return Err(format!("series[{idx}] categories must match values"));
+                }
+            }
+        }
+        _ => {
+            if spec.categories.is_empty() {
+                return Err("chart categories must not be empty".into());
+            }
+            if n_series == 0 {
+                return Err("chart series must not be empty".into());
+            }
+            if t.is_pie_family() && n_series != 1 {
+                return Err(format!("{t:?} chart requires exactly 1 series"));
+            }
+            if t == Stock && n_series != 4 {
+                return Err("stock chart requires 4 series: open, high, low, close".into());
+            }
+            for (idx, s) in spec.series.iter().enumerate() {
+                if s.values.len() != spec.categories.len() {
+                    return Err(format!(
+                        "series[{idx}] ({:?}) has {} values but {} categories",
+                        s.name,
+                        s.values.len(),
+                        spec.categories.len()
+                    ));
+                }
+                if s.values.iter().all(Option::is_none) {
+                    return Err(format!("series[{idx}] needs at least one number"));
+                }
+                if !s.point_colors.is_empty() && s.point_colors.len() != s.values.len() {
+                    return Err(format!("series[{idx}] point_colors must match values"));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolve_chart_bounds(
@@ -283,5 +674,53 @@ mod tests {
                 .iter()
                 .any(|e| e.code == "disallowed_metadata_location")
         );
+    }
+
+    fn check(json: &str) -> Result<ChartSpec, String> {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><g data-pptx-replace-with="chart" data-x="0" data-y="0" data-width="10" data-height="10"><metadata type="application/json">{json}</metadata></g></svg>"#
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let g = doc
+            .descendants()
+            .find(|n| is_chart_marker_group(*n))
+            .unwrap();
+        parse_and_validate_chart_group(g).map(|(spec, _)| spec)
+    }
+
+    #[test]
+    fn validates_payload_shape_per_chart_type() {
+        let ok = [
+            r#"{"type":"area","grouping":"percentStacked","categories":["a"],"series":[{"name":"s","values":[1],"fill_opacity":0.5}]}"#,
+            r#"{"type":"bubble","series":[{"name":"s","x":[1],"y":[2],"size":[3]}]}"#,
+            r#"{"type":"stock","categories":["d"],"series":[{"values":[1]},{"values":[2]},{"values":[0]},{"values":[1]}]}"#,
+            r#"{"type":"treemap","levels":[["A","B"]],"values":[1,2]}"#,
+            r#"{"type":"boxWhisker","series":[{"name":"s","values":[1,2,3]}]}"#,
+            r#"{"type":"column","categories":["a"],"series":[{"values":[1]}],"data_labels":{"position":"outside_end","number_format":"0.0"}}"#,
+        ];
+        for json in ok {
+            check(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+        }
+        let spec = check(r#"{"type":"pie","categories":["a"],"series":[{"values":[1]}],"style":{"colors":["red"]}}"#).unwrap();
+        assert_eq!(spec.style.unwrap().colors, ["FF0000"]);
+
+        let bad = [
+            r#"{"type":"column","categories":["a"],"series":[{"values":[1]}],"colour":"red"}"#,
+            r#"{"type":"column","grouping":"standard","categories":["a"],"series":[{"values":[1]}]}"#,
+            r#"{"type":"column","grouping":"stacked","categories":["a"],"series":[{"values":[1]}],"data_labels":{"position":"outside_end"}}"#,
+            r#"{"type":"pie","categories":["a"],"series":[{"values":[1]}],"data_labels":true}"#,
+            r#"{"type":"line","categories":["a"],"series":[{"values":[null]}]}"#,
+            r#"{"type":"combo","categories":["a"],"series":[{"type":"pie","values":[1]}]}"#,
+            r#"{"type":"line","categories":["a"],"series":[{"axis":"secondary","values":[1]}]}"#,
+            r#"{"type":"bubble","series":[{"x":[1],"y":[2]}]}"#,
+            r#"{"type":"stock","categories":["d"],"series":[{"values":[1]}]}"#,
+            r#"{"type":"sunburst","levels":[["A"]],"values":[1,2]}"#,
+            r#"{"type":"waterfall","categories":["a"],"values":[1],"subtotals":[1]}"#,
+            r#"{"type":"column","categories":["a"],"series":[{"values":[1]}],"data_labels":{"show_value":false}}"#,
+            r#"{"type":"doughnut","hole_size":95,"categories":["a"],"series":[{"values":[1]}]}"#,
+        ];
+        for json in bad {
+            assert!(check(json).is_err(), "accepted {json}");
+        }
     }
 }
