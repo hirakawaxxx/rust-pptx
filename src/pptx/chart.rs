@@ -166,11 +166,11 @@ fn style_color(spec: &ChartSpec, pick: fn(&ChartStyle) -> &Option<String>) -> Op
     spec.style.as_ref().and_then(|s| pick(s).as_deref())
 }
 
-fn solid(hex: &str) -> String {
+pub(super) fn solid(hex: &str) -> String {
     format!(r#"<a:solidFill><a:srgbClr val="{hex}"/></a:solidFill>"#)
 }
 
-fn solid_alpha(hex: &str, opacity: Option<f64>) -> String {
+pub(super) fn solid_alpha(hex: &str, opacity: Option<f64>) -> String {
     match opacity {
         Some(o) if o < 1.0 => format!(
             r#"<a:solidFill><a:srgbClr val="{hex}"><a:alpha val="{}"/></a:srgbClr></a:solidFill>"#,

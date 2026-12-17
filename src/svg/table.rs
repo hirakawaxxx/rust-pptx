@@ -32,37 +32,24 @@ pub struct TableSpec {
 
 /// One table cell. A JSON string or `null` is a plain cell.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct TableCell {
-    #[serde(default)]
     pub text: String,
     /// Replaces `text` with several paragraphs and styled runs.
-    #[serde(default)]
     pub paragraphs: Vec<Paragraph>,
-    #[serde(default)]
     pub fill: Option<String>,
-    #[serde(default)]
     pub fill_opacity: Option<f64>,
-    #[serde(default)]
     pub color: Option<String>,
     /// `l` / `ctr` / `r`.
-    #[serde(default)]
     pub align: Option<String>,
     /// `top` / `middle` / `bottom`.
-    #[serde(default)]
     pub valign: Option<String>,
-    #[serde(default)]
     pub bold: Option<bool>,
-    #[serde(default)]
     pub font_size: Option<f64>,
-    #[serde(default)]
     pub col_span: Option<usize>,
-    #[serde(default)]
     pub row_span: Option<usize>,
     /// Marks a cell covered by another cell's span.
-    #[serde(default)]
     pub merge_continuation: bool,
-    #[serde(default)]
     pub borders: Option<Borders>,
 }
 
@@ -74,13 +61,10 @@ pub enum Paragraph {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct StyledParagraph {
-    #[serde(default)]
     pub align: Option<String>,
-    #[serde(default)]
     pub text: Option<String>,
-    #[serde(default)]
     pub runs: Vec<Run>,
 }
 
@@ -103,19 +87,13 @@ pub struct Run {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Borders {
-    #[serde(default)]
     pub left: Option<Border>,
-    #[serde(default)]
     pub right: Option<Border>,
-    #[serde(default)]
     pub top: Option<Border>,
-    #[serde(default)]
     pub bottom: Option<Border>,
-    #[serde(default)]
     pub diagonal_down: Option<Border>,
-    #[serde(default)]
     pub diagonal_up: Option<Border>,
 }
 
