@@ -144,6 +144,11 @@ const DECK_SKILL_FILES: &[SkillFileAsset] = &[
         content: include_str!("../../assets/skills/rust-pptx-deck/references/icons-and-images.md"),
     },
     SkillFileAsset {
+        uri: "skill://rust-pptx-deck/references/diagrams.md",
+        mime_type: "text/markdown",
+        content: include_str!("../../assets/skills/rust-pptx-deck/references/diagrams.md"),
+    },
+    SkillFileAsset {
         uri: "skill://rust-pptx-deck/references/page-rhythm.md",
         mime_type: "text/markdown",
         content: include_str!("../../assets/skills/rust-pptx-deck/references/page-rhythm.md"),
@@ -194,6 +199,8 @@ pub enum DeckGuideTopic {
     NativeTables,
     /// Built-in vector icons and image cropping.
     IconsAndImages,
+    /// When and how to draw diagrams (flows, cycles, matrices, trees, Venn).
+    Diagrams,
     /// Choosing `page_rhythm` for `upsert_slide`.
     PageRhythm,
     /// Adding slides to an existing PPTX via `base_pptx_path`.
@@ -207,12 +214,13 @@ pub enum DeckGuideTopic {
 }
 
 impl DeckGuideTopic {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Overview,
         Self::AntiSlop,
         Self::NativeCharts,
         Self::NativeTables,
         Self::IconsAndImages,
+        Self::Diagrams,
         Self::PageRhythm,
         Self::PptxRoundtrip,
         Self::SvgContract,
@@ -229,6 +237,7 @@ impl DeckGuideTopic {
             Self::NativeCharts => "skill://rust-pptx-deck/references/native-charts.md",
             Self::NativeTables => "skill://rust-pptx-deck/references/native-tables.md",
             Self::IconsAndImages => "skill://rust-pptx-deck/references/icons-and-images.md",
+            Self::Diagrams => "skill://rust-pptx-deck/references/diagrams.md",
             Self::PageRhythm => "skill://rust-pptx-deck/references/page-rhythm.md",
             Self::PptxRoundtrip => "skill://rust-pptx-deck/references/pptx-roundtrip.md",
             Self::SvgContract => "skill://rust-pptx-deck/references/svg-contract.md",

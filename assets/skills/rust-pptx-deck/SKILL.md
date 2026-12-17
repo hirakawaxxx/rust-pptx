@@ -25,7 +25,8 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 
 - **テンプレートの丸写しや全ページ同一レイアウト（2カラムの連続など）を避けること。**
 - テンプレート SVG は余白（左右 80px）や文字サイズの参考としてのみ使い、内容に合わせて **SVG で自由に図解・レイアウトを設計する**。
-- 表現の例：KPI ハイライト（`font-size="48"`〜`64"` の数値＋ラベル）、比較テーブル / マトリクス、横棒グラフ / 構成比バー、プロセス図 / フロー（矢印は `<polygon>` / `<path>`）、2x2 マトリクス / タイムライン。
+- 表現の例：KPI ハイライト（48〜64px の数値＋ラベル）、比較表、横棒グラフ、タイムライン。
+- 手順・循環・2 軸・階層の説明は箇条書きでなく図解（フロー／サイクル／2x2／ツリー）にし、デッキに 2 枚以上入れる。線や矢印でつないだ箱は `card_overload` に数えない。
 - 各ページに `page_rhythm`（文字量レベル 1〜5）を付ける。1 一言（表紙・章扉・写真＋1 メッセージ、80 字まで）、2 要点（160 字）、3 標準（300 字）、4 詳細（550 字）、5 上限なし。`text_wall` と `card_overload` の上限がレベルで変わる。1〜2 と 4〜5 を混ぜて緩急をつける。
 - カードの半分以上が空白にならないよう高さを内容に合わせる。
 - フォントは `font-family="Hiragino Sans, Yu Gothic, Noto Sans JP, sans-serif"` を推奨。
@@ -34,7 +35,7 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 
 1. 各スライド（`viewBox="0 0 1280 720"`）とスピーカーノートを `upsert_slide` で保存する。
 2. `valid == true`（`validation_errors` が空）かつ `validation_warnings` が **原則ゼロ** になるよう修正する。警告は `card_overload`・`flat_hierarchy`（主役は本文の 1.6 倍以上）・`text_wall`・`rhythm_underfilled`・`color_noise`・`emoji_clutter`・`ai_copy_fragment`・`ai_buzzword`・`slide_pause_comma`・`generic_font_only`。直し方は `anti-slop` を読む。
-3. `preview_slide` で PNG を目視確認し、**「今ある枠線・装飾・文字から最低 1 つ削れないか」** を自問して引き算してから次ページへ進む。
+3. `preview_slide` で PNG を目視確認し、**「今ある枠線・装飾・文字から最低 1 つ削れないか」** を自問して引き算してから次ページへ進む（図解の箱と矢印は残す）。
 4. 全ページ完了後に `export_pptx` で `.pptx` を出力する（`.pptx` 拡張子・`..` 禁止）。ネイティブグラフを使う場合は `native_charts: true` を指定する。
 
 ## 詳細ガイド（必要になったら読む）
@@ -45,6 +46,7 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 - `native-charts`：グラフを PowerPoint で編集可能にするとき（`references/native-charts.md`）
 - `native-tables`：表を PowerPoint で編集可能にするとき（`references/native-tables.md`）
 - `icons-and-images`：アイコンや写真を使うとき（`references/icons-and-images.md`）
+- `diagrams`：図解を描くとき（`references/diagrams.md`）
 - `page-rhythm`：`page_rhythm` のレベルを決めるとき（`references/page-rhythm.md`）
 - `pptx-roundtrip`：既存の PPTX にスライドを追加するとき（`references/pptx-roundtrip.md`）
 - `svg-contract`：SVG の契約仕様を確かめるとき（`references/svg-contract.md`）

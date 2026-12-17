@@ -514,7 +514,7 @@ impl RustPptxServer {
 
     #[tool(
         name = "get_deck_guide",
-        description = "Return a section of the rust-pptx deck authoring guide as Markdown. Read `overview` before creating slides if the server instructions were not shown to you; read `anti-slop` when upsert_slide returns validation_warnings; read `native-charts`, `native-tables`, `icons-and-images`, `page-rhythm`, or `pptx-roundtrip` before using that feature."
+        description = "Return a section of the rust-pptx deck authoring guide as Markdown. Read `overview` before creating slides if the server instructions were not shown to you; read `anti-slop` when upsert_slide returns validation_warnings; read `native-charts`, `native-tables`, `icons-and-images`, `diagrams`, `page-rhythm`, or `pptx-roundtrip` before using that feature."
     )]
     fn get_deck_guide(
         &self,
