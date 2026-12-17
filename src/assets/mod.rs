@@ -180,7 +180,7 @@ pub fn list_deck_skill_files() -> &'static [SkillFileAsset] {
     DECK_SKILL_FILES
 }
 
-/// Topic of the deck authoring guide returned by the `get_deck_guide` tool.
+/// Topic of the deck authoring guide returned by `get_deck_guide`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum DeckGuideTopic {
