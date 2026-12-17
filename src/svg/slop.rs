@@ -39,8 +39,8 @@ pub(crate) fn collect_slop_warnings(
 ) {
     let limits = rhythm.limits();
     let level = rhythm.level();
-    let mut rounded_cards = 0usize;
-    let mut card_dims: Vec<(f64, f64)> = Vec::new();
+    let mut cards: Vec<CardRect> = Vec::new();
+    let mut connectors: Vec<Segment> = Vec::new();
     let mut font_sizes: Vec<f64> = Vec::new();
     let mut text_count = 0usize;
     let mut specific_font_count = 0usize;
@@ -80,10 +80,33 @@ pub(crate) fn collect_slop_warnings(
                 if is_card_size {
                     let rx = attr_num(node, "rx").unwrap_or(0.0);
                     let ry = attr_num(node, "ry").unwrap_or(0.0);
-                    if rx > 0.0 || ry > 0.0 {
-                        rounded_cards += 1;
-                    }
-                    card_dims.push((w, h));
+                    cards.push(CardRect {
+                        x: attr_num(node, "x").unwrap_or(0.0),
+                        y: attr_num(node, "y").unwrap_or(0.0),
+                        w,
+                        h,
+                        rounded: rx > 0.0 || ry > 0.0,
+                        declared_diagram: inside_declared_diagram(node),
+                    });
+                }
+            }
+            "line" => {
+                let p = |a: &str, b: &str| {
+                    (
+                        attr_num(node, a).unwrap_or(0.0),
+                        attr_num(node, b).unwrap_or(0.0),
+                    )
+                };
+                connectors.push((p("x1", "y1"), p("x2", "y2")));
+            }
+            "polyline" => {
+                if let Some(ends) = node.attribute("points").and_then(polyline_endpoints) {
+                    connectors.push(ends);
+                }
+            }
+            "path" => {
+                if let Some(ends) = node.attribute("d").and_then(open_path_endpoints) {
+                    connectors.push(ends);
                 }
             }
             "text" => {
@@ -143,7 +166,18 @@ pub(crate) fn collect_slop_warnings(
         }
     }
 
-    // 1. card_overload (scaled by page rhythm level)
+    // 1. card_overload (scaled by page rhythm level). Boxes that are diagram nodes
+    // (joined to another box by a line/arrow, or inside a declared diagram group) are
+    // not cards and are left out of the count.
+    let diagram_nodes = linked_card_indices(&cards, &connectors);
+    let plain_cards: Vec<&CardRect> = cards
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| !c.declared_diagram && !diagram_nodes.contains(i))
+        .map(|(_, c)| c)
+        .collect();
+    let rounded_cards = plain_cards.iter().filter(|c| c.rounded).count();
+    let card_dims: Vec<(f64, f64)> = plain_cards.iter().map(|c| (c.w, c.h)).collect();
     let max_same_size_cards = max_matching_rect_group(&card_dims);
     let too_many_rounded = limits
         .max_rounded_cards
@@ -153,7 +187,7 @@ pub(crate) fn collect_slop_warnings(
         .is_some_and(|max| max_same_size_cards >= max);
     if too_many_rounded || too_many_identical {
         warnings.push(ValidationError::new("card_overload", format!(
-                "card grid overload for page_rhythm {level} (rounded_cards={rounded_cards}, identical_size_cards={max_same_size_cards}; level {level} allows fewer than {} rounded / {} same-size cards); prefer whitespace, alignment, and hairline dividers over boxed cards, or raise page_rhythm if this page is meant to be dense",
+                "card grid overload for page_rhythm {level} (rounded_cards={rounded_cards}, identical_size_cards={max_same_size_cards}; level {level} allows fewer than {} rounded / {} same-size cards); prefer whitespace, alignment, and hairline dividers over boxed cards, or raise page_rhythm if this page is meant to be dense (boxes joined by lines/arrows count as a diagram, not cards)",
                 limits.max_rounded_cards.map_or("any".to_string(), |n| n.to_string()),
                 limits.max_identical_cards.map_or("any".to_string(), |n| n.to_string()),
             ), Some("rect")));
@@ -224,6 +258,141 @@ pub(crate) fn collect_slop_warnings(
     if text_count >= 3 && specific_font_count == 0 {
         warnings.push(ValidationError::new("generic_font_only", "all <text> elements rely on unspecified or generic 'sans-serif' font; specify intentional font pairing (e.g. Noto Sans JP / Helvetica Neue / JetBrains Mono)", Some("text")));
     }
+}
+
+/// Start and end point of a connector (line, polyline or open path).
+type Segment = ((f64, f64), (f64, f64));
+
+/// A card-sized `<rect>` found while scanning the slide.
+struct CardRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    rounded: bool,
+    declared_diagram: bool,
+}
+
+/// Max distance (px) between a connector end and a box edge for the two to count as joined.
+const CONNECTOR_SNAP_PX: f64 = 24.0;
+
+fn distance_to_rect((px, py): (f64, f64), c: &CardRect) -> f64 {
+    let dx = (c.x - px).max(0.0).max(px - (c.x + c.w));
+    let dy = (c.y - py).max(0.0).max(py - (c.y + c.h));
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Indices of cards joined to a *different* card by at least one connector.
+fn linked_card_indices(cards: &[CardRect], connectors: &[Segment]) -> BTreeSet<usize> {
+    let near = |p: (f64, f64)| -> Vec<usize> {
+        cards
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| distance_to_rect(p, c) <= CONNECTOR_SNAP_PX)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let mut linked = BTreeSet::new();
+    for &(start, end) in connectors {
+        let (a, b) = (near(start), near(end));
+        for &i in &a {
+            for &j in &b {
+                if i != j {
+                    linked.insert(i);
+                    linked.insert(j);
+                }
+            }
+        }
+    }
+    linked
+}
+
+/// True inside `<g data-diagram="...">` that also draws at least one line, path or polyline
+/// (axes, connectors), so a bare card grid cannot opt out just by declaring itself a diagram.
+fn inside_declared_diagram(node: Node<'_, '_>) -> bool {
+    node.ancestors()
+        .filter(|a| a.is_element() && a.attribute("data-diagram").is_some())
+        .any(|g| {
+            g.descendants().any(|d| {
+                d.is_element() && matches!(d.tag_name().name(), "line" | "path" | "polyline")
+            })
+        })
+}
+
+fn parse_numbers(raw: &str) -> Vec<f64> {
+    raw.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+        .filter_map(|t| t.parse().ok())
+        .collect()
+}
+
+fn polyline_endpoints(points: &str) -> Option<Segment> {
+    let nums = parse_numbers(points);
+    if nums.len() < 4 {
+        return None;
+    }
+    let n = nums.len() & !1;
+    Some(((nums[0], nums[1]), (nums[n - 2], nums[n - 1])))
+}
+
+/// Start and end points of an open path built from M/L/H/V/C/S/Q/T commands
+/// (absolute or relative). Closed (`Z`) or arc paths are shapes, not connectors.
+fn open_path_endpoints(d: &str) -> Option<Segment> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in d.chars() {
+        if ch.is_ascii_alphabetic() && ch != 'e' && ch != 'E' {
+            if !cur.trim().is_empty() {
+                tokens.push(cur.clone());
+            }
+            cur.clear();
+            tokens.push(ch.to_string());
+        } else if ch == '-' && !cur.trim().is_empty() && !cur.ends_with(['e', 'E', ' ', ',']) {
+            tokens.push(cur.clone());
+            cur = "-".to_string();
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.trim().is_empty() {
+        tokens.push(cur);
+    }
+
+    let mut pos = (0.0_f64, 0.0_f64);
+    let mut start: Option<(f64, f64)> = None;
+    let mut i = 0;
+    while i < tokens.len() {
+        let cmd = tokens[i].chars().next()?;
+        let nums = tokens
+            .get(i + 1)
+            .map(|t| parse_numbers(t))
+            .unwrap_or_default();
+        let rel = cmd.is_ascii_lowercase();
+        let stride = match cmd.to_ascii_uppercase() {
+            'M' | 'L' | 'T' => 2,
+            'H' | 'V' => 1,
+            'S' | 'Q' => 4,
+            'C' => 6,
+            _ => return None, // Z, A or unknown: not a simple connector
+        };
+        if nums.is_empty() || !nums.len().is_multiple_of(stride) {
+            return None;
+        }
+        for seg in nums.chunks(stride) {
+            let next = match cmd.to_ascii_uppercase() {
+                'H' => (if rel { pos.0 + seg[0] } else { seg[0] }, pos.1),
+                'V' => (pos.0, if rel { pos.1 + seg[0] } else { seg[0] }),
+                _ => {
+                    let (x, y) = (seg[stride - 2], seg[stride - 1]);
+                    if rel { (pos.0 + x, pos.1 + y) } else { (x, y) }
+                }
+            };
+            pos = next;
+            start.get_or_insert(pos);
+        }
+        i += 2;
+    }
+    Some((start?, pos))
 }
 
 fn inside_metadata_or_marker(node: Node<'_, '_>) -> bool {
@@ -423,6 +592,60 @@ mod tests {
                 .iter()
                 .any(|c| c == "invalid_page_rhythm")
         );
+    }
+
+    fn boxes(extra: &str, wrap_group: Option<&str>) -> String {
+        let rects: String = (0..3)
+            .map(|i| {
+                format!(
+                    r##"<rect x="{}" y="260" width="240" height="160" fill="#F3F4F6" stroke="#9CA3AF"/>"##,
+                    80 + i * 400
+                )
+            })
+            .collect();
+        let body = match wrap_group {
+            Some(attr) => format!("<g {attr}>{rects}{extra}</g>"),
+            None => format!("{rects}{extra}"),
+        };
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">{body}</svg>"#)
+    }
+
+    #[test]
+    fn boxes_joined_by_connectors_are_a_diagram_not_cards() {
+        let overload = |svg: &str| {
+            codes_for(svg, Some(PageRhythm::Standard))
+                .iter()
+                .any(|c| c == "card_overload")
+        };
+        // Three same-size boxes alone: a card grid.
+        assert!(overload(&boxes("", None)));
+        // Joined by arrows (line + arrowhead, and a relative path): a process flow.
+        let arrows = r##"<line x1="320" y1="340" x2="470" y2="340" stroke="#6B7280"/>
+            <polygon points="470,332 480,340 470,348" fill="#6B7280"/>
+            <path d="M720 340 h150 l0 0" stroke="#6B7280" fill="none"/>"##;
+        assert!(!overload(&boxes(arrows, None)));
+        // A line touching only one box does not make a diagram.
+        let dangling = r##"<line x1="320" y1="340" x2="380" y2="600" stroke="#6B7280"/>"##;
+        assert!(overload(&boxes(dangling, None)));
+        // Declared diagram groups need to draw lines (axes/connectors) to opt out.
+        let axes = r##"<line x1="640" y1="200" x2="640" y2="560" stroke="#9CA3AF"/>"##;
+        assert!(!overload(&boxes(axes, Some(r#"data-diagram="matrix""#))));
+        assert!(overload(&boxes("", Some(r#"data-diagram="matrix""#))));
+    }
+
+    #[test]
+    fn open_path_endpoints_follow_absolute_and_relative_commands() {
+        use super::open_path_endpoints;
+        assert_eq!(
+            open_path_endpoints("M10 20 L30 40 H50"),
+            Some(((10.0, 20.0), (50.0, 40.0)))
+        );
+        assert_eq!(
+            open_path_endpoints("m10,20 c5,0 10,5 10,10 v-5"),
+            Some(((10.0, 20.0), (20.0, 25.0)))
+        );
+        assert_eq!(open_path_endpoints("M0 0 L10 0 L10 10 Z"), None);
+        assert_eq!(open_path_endpoints("M0 0 A5 5 0 0 1 10 10"), None);
     }
 
     #[test]
