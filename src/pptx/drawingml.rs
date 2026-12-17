@@ -63,7 +63,17 @@ enum GradientDef {
     },
     Radial {
         stops: Vec<GradientStop>,
+        /// Focal point in the bounding box (0..1), from `fx`/`fy` or `cx`/`cy`.
+        focus: (f64, f64),
     },
+}
+
+/// `<pattern data-pptx-pattern="preset">`: a DrawingML preset pattern fill, or with
+/// `data-pptx-text-image-fill` a picture fill for text.
+#[derive(Debug, Clone)]
+enum PatternDef {
+    Preset { prst: String, fg: Rgba, bg: Rgba },
+    TextImage { href: String, tile: bool },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -219,6 +229,13 @@ struct StyleState {
     bold: bool,
     italic: bool,
     text_anchor: TextAnchor,
+    /// `letter-spacing` in SVG px.
+    letter_spacing: f64,
+    underline: bool,
+    strike: bool,
+    /// `baseline-shift` super/sub as DrawingML `baseline` (1/1000 %).
+    baseline: i32,
+    preserve_space: bool,
 }
 
 impl Default for StyleState {
@@ -242,6 +259,11 @@ impl Default for StyleState {
             bold: false,
             italic: false,
             text_anchor: TextAnchor::Start,
+            letter_spacing: 0.0,
+            underline: false,
+            strike: false,
+            baseline: 0,
+            preserve_space: false,
         }
     }
 }
@@ -364,6 +386,31 @@ impl StyleState {
                 self.italic =
                     value.eq_ignore_ascii_case("italic") || value.eq_ignore_ascii_case("oblique");
             }
+            "letter-spacing" => {
+                let v = value.trim();
+                let (num, unit) = v
+                    .find(|c: char| c.is_ascii_alphabetic())
+                    .map_or((v, ""), |i| v.split_at(i));
+                if let Ok(n) = num.trim().parse::<f64>() {
+                    self.letter_spacing = match unit {
+                        "pt" => n / 0.75,
+                        "em" => n * self.font_size,
+                        _ => n,
+                    };
+                }
+            }
+            "text-decoration" => {
+                self.underline = value.contains("underline");
+                self.strike = value.contains("line-through");
+            }
+            "baseline-shift" => {
+                self.baseline = match value {
+                    "super" => 30_000,
+                    "sub" => -25_000,
+                    _ => 0,
+                };
+            }
+            "xml:space" | "space" => self.preserve_space = value == "preserve",
             "text-anchor" => {
                 self.text_anchor = match value {
                     "middle" => TextAnchor::Middle,
@@ -607,6 +654,7 @@ struct SlideBuilder<'a, 'b, 'c> {
     next_shape_id: u32,
     slide_index: usize,
     gradients: HashMap<String, GradientDef>,
+    patterns: HashMap<String, PatternDef>,
     line_ends: HashMap<String, LineEnd>,
     images: Vec<EmbeddedImage>,
     hyperlinks: Vec<ExternalHyperlink>,
@@ -687,6 +735,7 @@ pub fn svg_to_slide(
         next_shape_id: 2,
         slide_index,
         gradients,
+        patterns: collect_patterns(root),
         line_ends: collect_line_ends(root),
         images: Vec::new(),
         hyperlinks: Vec::new(),
@@ -770,6 +819,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 | "metadata"
                 | "linearGradient"
                 | "radialGradient"
+                | "pattern"
                 | "clipPath"
                 | "marker"
         ) {
@@ -1426,9 +1476,9 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
 
         for child in node.children() {
             if child.is_text() {
-                let text = child.text().unwrap_or("");
+                let text = svg_whitespace(child.text().unwrap_or(""), style.preserve_space);
                 if !text.trim().is_empty() {
-                    current_para.push((text.to_string(), style.clone()));
+                    current_para.push((text, style.clone()));
                 }
             } else if child.is_element() && child.tag_name().name() == "tspan" {
                 let tspan_style = style.apply_node(child);
@@ -1437,6 +1487,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                     .filter(|n| n.is_text())
                     .filter_map(|n| n.text())
                     .collect();
+                let text = svg_whitespace(&text, tspan_style.preserve_space);
                 if text.is_empty() {
                     continue;
                 }
@@ -1463,6 +1514,21 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         if !current_para.is_empty() {
             paragraphs.push(current_para);
         }
+        // Default xml:space drops spaces at the start and end of each line.
+        for para in &mut paragraphs {
+            if let Some((t, st)) = para.first_mut()
+                && !st.preserve_space
+            {
+                *t = t.trim_start().to_string();
+            }
+            if let Some((t, st)) = para.last_mut()
+                && !st.preserve_space
+            {
+                *t = t.trim_end().to_string();
+            }
+            para.retain(|(t, _)| !t.is_empty());
+        }
+        paragraphs.retain(|p| !p.is_empty());
 
         let slot_bounds = parse_node_or_parent_bounds(node);
         if !paragraphs.is_empty() {
@@ -1607,9 +1673,36 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 .write_event(Event::Start(BytesStart::new("a:p")))?;
             let mut p_pr = BytesStart::new("a:pPr");
             p_pr.push_attribute(("algn", align));
-            self.writer.write_event(Event::Empty(p_pr))?;
+            let mut para = para.clone();
+            let bullet = para.first().and_then(|(t, st)| {
+                let (glyph, body) = split_bullet(t)?;
+                Some((glyph, body.to_string(), st.clone()))
+            });
+            if let Some((glyph, body, st)) = &bullet {
+                // Hang the bullet so the text starts where the SVG put it after the glyph.
+                // shortcut: "• " is about 0.6em in common fonts; measure glyphs if bullets drift.
+                let hang = self.view_box.to_emu_w(st.font_size * scale * 0.6);
+                p_pr.push_attribute(("marL", hang.to_string().as_str()));
+                p_pr.push_attribute(("indent", (-hang).to_string().as_str()));
+                self.writer.write_event(Event::Start(p_pr))?;
+                if let Some(color) = st.effective_fill() {
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new("a:buClr")))?;
+                    self.write_srgb(color)?;
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:buClr")))?;
+                }
+                let mut bu = BytesStart::new("a:buChar");
+                bu.push_attribute(("char", glyph.to_string().as_str()));
+                self.writer.write_event(Event::Empty(bu))?;
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:pPr")))?;
+                para[0].0 = body.clone();
+            } else {
+                self.writer.write_event(Event::Empty(p_pr))?;
+            }
 
-            for (run_text, run_style) in para {
+            for (run_text, run_style) in &para {
                 self.writer
                     .write_event(Event::Start(BytesStart::new("a:r")))?;
 
@@ -1625,10 +1718,36 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 if run_style.italic {
                     r_pr.push_attribute(("i", "1"));
                 }
+                if run_style.underline {
+                    r_pr.push_attribute(("u", "sng"));
+                }
+                if run_style.strike {
+                    r_pr.push_attribute(("strike", "sngStrike"));
+                }
+                if run_style.baseline != 0 {
+                    r_pr.push_attribute(("baseline", run_style.baseline.to_string().as_str()));
+                }
+                if run_style.letter_spacing != 0.0 {
+                    // Hundredths of a point; 1px = 0.75pt.
+                    let spc = (run_style.letter_spacing * scale * 75.0).round() as i64;
+                    r_pr.push_attribute(("spc", spc.clamp(-400_000, 400_000).to_string().as_str()));
+                }
                 self.writer.write_event(Event::Start(r_pr))?;
 
-                if let Some(fill) = run_style.effective_fill() {
-                    self.write_solid_fill(fill)?;
+                if let Some((color, width)) = run_style.effective_stroke() {
+                    let w = (width * scale * self.view_box.scale_x()).round().max(1.0) as i64;
+                    let mut ln = BytesStart::new("a:ln");
+                    ln.push_attribute(("w", w.to_string().as_str()));
+                    self.writer.write_event(Event::Start(ln))?;
+                    self.write_solid_fill(color)?;
+                    self.writer.write_event(Event::End(BytesEnd::new("a:ln")))?;
+                }
+                if !self.write_paint(&run_style.fill, run_style.fill_opacity * run_style.opacity)?
+                    && run_style.fill == Paint::None
+                {
+                    // Outline-only text.
+                    self.writer
+                        .write_event(Event::Empty(BytesStart::new("a:noFill")))?;
                 }
                 if let Some(effect) = style.effect {
                     self.write_effect(effect, scale)?;
@@ -1662,6 +1781,23 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         Ok(())
     }
 
+    /// Adds an image under `ppt/media/`; returns its relationship id and pixel size.
+    fn embed_image(&mut self, href: &str) -> Result<(String, Option<(u32, u32)>)> {
+        let (bytes, extension, content_type) = decode_image_source(href, self.allowed_base_dir)?;
+        let img_dims = probe_image_dimensions(&bytes);
+        let img_idx = self.images.len() + 1;
+        let rel_id = format!("rId{}", 10 + img_idx);
+        let media_name = format!("slide{}_img{img_idx}.{extension}", self.slide_index);
+        self.images.push(EmbeddedImage {
+            rel_id: rel_id.clone(),
+            media_name,
+            extension,
+            content_type,
+            bytes,
+        });
+        Ok((rel_id, img_dims))
+    }
+
     fn emit_image(
         &mut self,
         node: Node<'_, '_>,
@@ -1680,18 +1816,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             return Ok(());
         }
 
-        let (bytes, extension, content_type) = decode_image_source(href, self.allowed_base_dir)?;
-        let img_dims = probe_image_dimensions(&bytes);
-        let img_idx = self.images.len() + 1;
-        let rel_id = format!("rId{}", 10 + img_idx);
-        let media_name = format!("slide{}_img{img_idx}.{extension}", self.slide_index);
-        self.images.push(EmbeddedImage {
-            rel_id: rel_id.clone(),
-            media_name,
-            extension,
-            content_type,
-            bytes,
-        });
+        let (rel_id, img_dims) = self.embed_image(href)?;
 
         let (x0, y0) = transform.apply(x, y);
         let (x1, y1) = transform.apply(x + w, y + h);
@@ -2222,20 +2347,87 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         Ok(())
     }
 
+    /// Writes the fill for `paint` (solid, gradient, pattern or text picture); `false` if none.
+    fn write_paint(&mut self, paint: &Paint, opacity: f64) -> Result<bool> {
+        let Paint::Gradient(id) = paint else {
+            return Ok(match solid_with_opacity(paint, opacity, 1.0) {
+                Some(c) => {
+                    self.write_solid_fill(c)?;
+                    true
+                }
+                None => false,
+            });
+        };
+        if let Some(grad) = self.gradients.get(id).cloned() {
+            self.write_gradient_fill(&grad, opacity)?;
+            return Ok(true);
+        }
+        match self.patterns.get(id).cloned() {
+            Some(PatternDef::Preset { prst, fg, bg }) => {
+                let mut patt = BytesStart::new("a:pattFill");
+                patt.push_attribute(("prst", prst.as_str()));
+                self.writer.write_event(Event::Start(patt))?;
+                for (tag, c) in [("a:fgClr", fg), ("a:bgClr", bg)] {
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new(tag)))?;
+                    self.write_srgb(Rgba {
+                        a: (c.a * opacity).clamp(0.0, 1.0),
+                        ..c
+                    })?;
+                    self.writer.write_event(Event::End(BytesEnd::new(tag)))?;
+                }
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:pattFill")))?;
+                Ok(true)
+            }
+            Some(PatternDef::TextImage { href, tile }) => {
+                let (rel_id, _) = self.embed_image(&href)?;
+                self.writer
+                    .write_event(Event::Start(BytesStart::new("a:blipFill")))?;
+                let mut blip = BytesStart::new("a:blip");
+                blip.push_attribute(("r:embed", rel_id.as_str()));
+                if opacity < 0.999 {
+                    self.writer.write_event(Event::Start(blip))?;
+                    let mut a = BytesStart::new("a:alphaModFix");
+                    a.push_attribute((
+                        "amt",
+                        ((opacity * 100_000.0).round() as i64).to_string().as_str(),
+                    ));
+                    self.writer.write_event(Event::Empty(a))?;
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:blip")))?;
+                } else {
+                    self.writer.write_event(Event::Empty(blip))?;
+                }
+                if tile {
+                    self.writer
+                        .write_event(Event::Empty(BytesStart::new("a:tile")))?;
+                } else {
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new("a:stretch")))?;
+                    self.writer
+                        .write_event(Event::Empty(BytesStart::new("a:fillRect")))?;
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:stretch")))?;
+                }
+                self.writer
+                    .write_event(Event::End(BytesEnd::new("a:blipFill")))?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     fn write_fill_and_stroke(&mut self, style: &StyleState, stroke_scale: f64) -> Result<()> {
-        if let Paint::Gradient(ref grad_id) = style.fill
-            && let Some(grad) = self.gradients.get(grad_id).cloned()
-        {
-            self.write_gradient_fill(&grad, style.fill_opacity * style.opacity)?;
-        } else if let Some(fill) = style.effective_fill() {
-            self.write_solid_fill(fill)?;
-        } else {
+        if !self.write_paint(&style.fill, style.fill_opacity * style.opacity)? {
             self.writer
                 .write_event(Event::Empty(BytesStart::new("a:noFill")))?;
         }
 
-        if let Some((stroke, width)) = style.effective_stroke() {
-            let emu_w = (width * stroke_scale * self.view_box.scale_x())
+        let gradient_stroke =
+            matches!(style.stroke, Paint::Gradient(_)) && style.stroke_width > 0.0;
+        if style.effective_stroke().is_some() || gradient_stroke {
+            let emu_w = (style.stroke_width * stroke_scale * self.view_box.scale_x())
                 .round()
                 .max(1.0) as i64;
             let w_str = emu_w.to_string();
@@ -2250,7 +2442,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 ln.push_attribute(("cap", cap_val));
             }
             self.writer.write_event(Event::Start(ln))?;
-            self.write_solid_fill(stroke)?;
+            self.write_paint(&style.stroke, style.stroke_opacity * style.opacity)?;
 
             match style
                 .stroke_dasharray
@@ -2409,7 +2601,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
 
     fn write_gradient_fill(&mut self, grad: &GradientDef, opacity_mul: f64) -> Result<()> {
         let stops = match grad {
-            GradientDef::Linear { stops, .. } | GradientDef::Radial { stops } => stops,
+            GradientDef::Linear { stops, .. } | GradientDef::Radial { stops, .. } => stops,
         };
         if stops.is_empty() {
             self.writer
@@ -2449,15 +2641,18 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 lin.push_attribute(("scaled", "1"));
                 self.writer.write_event(Event::Empty(lin))?;
             }
-            GradientDef::Radial { .. } => {
+            GradientDef::Radial {
+                focus: (fx, fy), ..
+            } => {
                 let mut path = BytesStart::new("a:path");
                 path.push_attribute(("path", "circle"));
                 self.writer.write_event(Event::Start(path))?;
+                let pct = |v: f64| ((v.clamp(0.0, 1.0) * 100_000.0).round() as i64).to_string();
                 let mut rect = BytesStart::new("a:fillToRect");
-                rect.push_attribute(("l", "50000"));
-                rect.push_attribute(("t", "50000"));
-                rect.push_attribute(("r", "50000"));
-                rect.push_attribute(("b", "50000"));
+                rect.push_attribute(("l", pct(*fx).as_str()));
+                rect.push_attribute(("t", pct(*fy).as_str()));
+                rect.push_attribute(("r", pct(1.0 - fx).as_str()));
+                rect.push_attribute(("b", pct(1.0 - fy).as_str()));
                 self.writer.write_event(Event::Empty(rect))?;
                 self.writer
                     .write_event(Event::End(BytesEnd::new("a:path")))?;
@@ -2937,11 +3132,102 @@ fn collect_gradients(root: Node<'_, '_>) -> HashMap<String, GradientDef> {
                 },
             );
         } else {
-            map.insert(id.to_string(), GradientDef::Radial { stops });
+            let unit = |a: &str, d: f64| {
+                node.attribute(a)
+                    .and_then(parse_percent_or_unit)
+                    .unwrap_or(d)
+            };
+            let (cx, cy) = (unit("cx", 0.5), unit("cy", 0.5));
+            let focus = (unit("fx", cx), unit("fy", cy));
+            map.insert(id.to_string(), GradientDef::Radial { stops, focus });
         }
     }
 
     map
+}
+
+fn collect_patterns(root: Node<'_, '_>) -> HashMap<String, PatternDef> {
+    root.descendants()
+        .filter(|n| n.has_tag_name("pattern"))
+        .filter_map(|n| {
+            let id = n.attribute("id")?.to_string();
+            if let Some(mode) = n.attribute("data-pptx-text-image-fill") {
+                let img = n.children().find(|c| c.has_tag_name("image"))?;
+                return Some((
+                    id,
+                    PatternDef::TextImage {
+                        href: find_href_attr(img)?.to_string(),
+                        tile: mode == "tile",
+                    },
+                ));
+            }
+            let color = |raw: Option<&str>| match raw.and_then(parse_paint) {
+                Some(Paint::Solid(c)) => Some(c),
+                _ => None,
+            };
+            let kids: Vec<_> = n.children().filter(|c| c.is_element()).collect();
+            let bg_rect = kids.iter().find(|c| c.has_tag_name("rect"));
+            let bg = color(n.attribute("data-pptx-bg"))
+                .or_else(|| bg_rect.and_then(|r| color(r.attribute("fill"))))
+                .unwrap_or(Rgba {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                    a: 1.0,
+                });
+            let fg = color(n.attribute("data-pptx-fg"))
+                .or_else(|| {
+                    kids.iter().filter(|c| Some(*c) != bg_rect).find_map(|c| {
+                        color(c.attribute("stroke")).or_else(|| color(c.attribute("fill")))
+                    })
+                })
+                .unwrap_or_else(Rgba::black);
+            let prst = n
+                .attribute("data-pptx-pattern")
+                .unwrap_or("ltUpDiag")
+                .to_string();
+            Some((id, PatternDef::Preset { prst, fg, bg }))
+        })
+        .collect()
+}
+
+/// SVG text whitespace: line breaks and tabs become spaces; outside `xml:space="preserve"`,
+/// runs of spaces collapse to one.
+fn svg_whitespace(text: &str, preserve: bool) -> String {
+    let spaced: String = text
+        .chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    if preserve {
+        return spaced;
+    }
+    let mut out = String::with_capacity(spaced.len());
+    for c in spaced.chars() {
+        if !(c == ' ' && out.ends_with(' ')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A leading bullet glyph (`•`, `●`, `▪`, ...) and the text after it, for a native `a:buChar`.
+fn split_bullet(text: &str) -> Option<(char, &str)> {
+    let rest = text.trim_start();
+    let mut chars = rest.chars();
+    let c = chars.next()?;
+    let glyph = match c {
+        '·' | '•' => '•',
+        '●' | '▪' | '■' | '◆' | '◇' | '◦' | '‣' => c,
+        _ => return None,
+    };
+    let body = chars.as_str().trim_start();
+    (!body.is_empty()).then_some((glyph, body))
 }
 
 fn parse_gradient_stops(grad_node: Node<'_, '_>) -> Vec<GradientStop> {
@@ -3332,6 +3618,43 @@ mod tests {
         // The overhanging ellipse is cut to the image: frame x = 350, custom outline.
         assert!(xml.contains(r#"<a:off x="3333750" y="95250"/>"#));
         assert_eq!(xml.matches("<a:custGeom>").count(), 1);
+    }
+
+    #[test]
+    fn converts_text_decoration_spacing_bullets_and_pattern_fills() {
+        let svg = r##"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <defs>
+                <linearGradient id="tg"><stop offset="0" stop-color="#2563EB"/><stop offset="1" stop-color="#DB2777"/></linearGradient>
+                <radialGradient id="focal" fx="0.25" fy="0.3"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#1E3A8A"/></radialGradient>
+                <pattern id="hatch" data-pptx-pattern="wdUpDiag" width="8" height="8"><rect width="8" height="8" fill="#FEF3C7"/><path d="M0 8 L8 0" stroke="#B45309"/></pattern>
+              </defs>
+              <text x="60" y="90" font-size="40" fill="url(#tg)" letter-spacing="8">Title</text>
+              <text x="60" y="220" font-size="32">mc<tspan baseline-shift="super">2</tspan> <tspan text-decoration="underline line-through">x</tspan></text>
+              <text x="60" y="350" font-size="44" fill="none" stroke="#1E3A8A" stroke-width="2">OUT</text>
+              <text x="60" y="420" font-size="20">  •  Bullet
+                 text</text>
+              <text x="60" y="500" font-size="20" xml:space="preserve">A    B</text>
+              <circle cx="900" cy="200" r="140" fill="url(#focal)"/>
+              <rect x="760" y="400" width="280" height="200" fill="url(#hatch)" stroke="url(#tg)" stroke-width="8"/>
+            </svg>
+        "##;
+        assert!(crate::svg::validate_svg(svg).valid);
+        let xml =
+            String::from_utf8(svg_to_slide(svg, 1, None, false, &mut 1).unwrap().xml).unwrap();
+        assert!(xml.contains(r#"sz="3000" spc="600"><a:gradFill>"#));
+        assert!(xml.contains(r#"baseline="30000""#));
+        assert!(xml.contains(r#"u="sng" strike="sngStrike""#));
+        assert!(xml.contains(r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="1E3A8A"/></a:solidFill></a:ln><a:noFill/>"#));
+        assert!(xml.contains(r#"<a:pPr algn="l" marL="114300" indent="-114300"><a:buClr><a:srgbClr val="000000"/></a:buClr><a:buChar char="•"/></a:pPr>"#));
+        assert!(xml.contains("<a:t>Bullet text</a:t>"));
+        assert!(xml.contains("<a:t>A    B</a:t>"));
+        assert!(xml.contains(r#"<a:fillToRect l="25000" t="30000" r="75000" b="70000"/>"#));
+        assert!(xml.contains(r#"<a:pattFill prst="wdUpDiag"><a:fgClr><a:srgbClr val="B45309"/></a:fgClr><a:bgClr><a:srgbClr val="FEF3C7"/></a:bgClr></a:pattFill>"#));
+        assert!(xml.contains(r#"<a:ln w="76200"><a:gradFill>"#));
+
+        let bad = svg.replace("wdUpDiag", "stripes");
+        assert!(!crate::svg::validate_svg(&bad).valid);
     }
 
     #[test]

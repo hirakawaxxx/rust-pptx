@@ -33,6 +33,7 @@ pub const ALLOWED_ELEMENTS: &[&str] = &[
     "metadata",
     "marker",
     "clipPath",
+    "pattern",
     "filter",
     "feDropShadow",
     "feGaussianBlur",
@@ -168,6 +169,7 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
         validate_strokes(svg, &mut errors);
         validate_clip_paths(svg, &mut errors);
         validate_filters(svg, &mut errors);
+        validate_patterns(svg, &mut errors);
     }
 
     if errors.is_empty()
@@ -434,6 +436,97 @@ fn validate_filters(svg: &str, errors: &mut Vec<ValidationError>) {
                 format!("filter={raw:?} must reference a local <filter> as url(#id)"),
                 tag,
             );
+        }
+    }
+}
+
+/// DrawingML `ST_PresetPatternVal`; any other name makes PowerPoint repair the file.
+const PATTERN_PRESETS: &[&str] = &[
+    "pct5",
+    "pct10",
+    "pct20",
+    "pct25",
+    "pct30",
+    "pct40",
+    "pct50",
+    "pct60",
+    "pct70",
+    "pct75",
+    "pct80",
+    "pct90",
+    "horz",
+    "vert",
+    "ltHorz",
+    "ltVert",
+    "dkHorz",
+    "dkVert",
+    "narHorz",
+    "narVert",
+    "dashHorz",
+    "dashVert",
+    "cross",
+    "dnDiag",
+    "upDiag",
+    "ltDnDiag",
+    "ltUpDiag",
+    "dkDnDiag",
+    "dkUpDiag",
+    "wdDnDiag",
+    "wdUpDiag",
+    "dashDnDiag",
+    "dashUpDiag",
+    "diagCross",
+    "smCheck",
+    "lgCheck",
+    "smGrid",
+    "lgGrid",
+    "dotGrid",
+    "smConfetti",
+    "lgConfetti",
+    "horzBrick",
+    "diagBrick",
+    "solidDmnd",
+    "openDmnd",
+    "dotDmnd",
+    "plaid",
+    "sphere",
+    "weave",
+    "divot",
+    "shingle",
+    "wave",
+    "trellis",
+    "zigZag",
+];
+
+/// `<pattern>` must name a DrawingML preset or be a text picture fill (§5.5).
+fn validate_patterns(svg: &str, errors: &mut Vec<ValidationError>) {
+    let Ok(doc) = Document::parse(svg) else {
+        return;
+    };
+    for p in doc.descendants().filter(|n| n.has_tag_name("pattern")) {
+        let msg = if p.attribute("patternTransform").is_some() {
+            Some("patternTransform has no DrawingML equivalent".to_string())
+        } else if let Some(mode) = p.attribute("data-pptx-text-image-fill") {
+            let images = p.children().filter(|c| c.has_tag_name("image")).count();
+            (!matches!(mode, "stretch" | "tile") || images != 1).then(|| {
+                "a text picture fill needs data-pptx-text-image-fill=\"stretch|tile\" and exactly one <image>".to_string()
+            })
+        } else {
+            match p.attribute("data-pptx-pattern") {
+                Some(name) if PATTERN_PRESETS.contains(&name) => None,
+                Some(name) => Some(format!("unknown data-pptx-pattern {name:?}")),
+                None => Some(
+                    "<pattern> needs data-pptx-pattern=\"<preset>\" (the tile is preview only)"
+                        .to_string(),
+                ),
+            }
+        };
+        if let Some(msg) = msg {
+            errors.push(ValidationError::new(
+                "invalid_pattern",
+                msg,
+                Some("pattern"),
+            ));
         }
     }
 }
