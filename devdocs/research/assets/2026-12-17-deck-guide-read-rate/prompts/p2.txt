@@ -1,0 +1,1 @@
+Create a 4-slide pitch deck for a fictional coffee subscription startup and export it as a .pptx file.

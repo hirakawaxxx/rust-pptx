@@ -38,6 +38,7 @@ rust-pptx の設計ドキュメントと調査レポートの置き場です。�
 
 ### 調査レポート
 
+- 2026-12-17 [素のエージェントは get_deck_guide を読むか（headless Claude Code 89 試行の実測）](research/2026-12-17-deck-guide-read-rate.md)
 - 2026-12-17 [ppt-master 原本スキルと rust-pptx 同梱ガイドの比較](research/2026-12-17-ppt-master-skill-comparison.md)
 - 2026-12-17 [slideland 図解事例の分析と rust-pptx への提案](research/2026-12-17-slideland-diagram-study.md)
 - 2026-12-17 [rust-pptx v0.2.0 リリース前検証レポート](research/2026-12-17-v0.2.0-release-verification.md)
