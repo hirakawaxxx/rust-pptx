@@ -70,7 +70,7 @@
     </tr>
     <tr>
       <td><strong>Anti-Slop Engine &amp; Page Rhythm</strong></td>
-      <td>9-rule static Anti-Slop linter across Visual (<code>card_overload</code>, <code>flat_hierarchy</code>, <code>text_wall</code>, <code>color_noise</code>, <code>emoji_clutter</code>), Language (<code>ai_copy_fragment</code>, <code>ai_buzzword</code>, <code>slide_pause_comma</code>), and Typography (<code>generic_font_only</code>), plus 6-bar <code>page_rhythm</code> pacing and brand drift guards.</td>
+      <td>9-rule static Anti-Slop linter across Visual (<code>card_overload</code>, <code>flat_hierarchy</code>, <code>text_wall</code>, <code>color_noise</code>, <code>emoji_clutter</code>), Language (<code>ai_copy_fragment</code>, <code>ai_buzzword</code>, <code>slide_pause_comma</code>), and Typography (<code>generic_font_only</code>), plus a 5-level <code>page_rhythm</code> text-density scale (1 = one message, 5 = no limit) that scales <code>text_wall</code> / <code>card_overload</code> per page, deck pacing warnings, and brand drift guards.</td>
     </tr>
     <tr>
       <td><strong>SQLite + Local Web Workbench</strong></td>
@@ -172,7 +172,7 @@ Stop the background Web UI daemon at any time with `rust-pptx stop`.
 
 ```bash
 # Validate SVGs against the ppt-master contract
-rust-pptx check slide1.svg slide2.svg [--json]
+rust-pptx check slide1.svg slide2.svg [--json] [--rhythm 1-5]
 
 # Render a PNG preview via built-in resvg
 rust-pptx preview -i slide1.svg -o preview.png [--scale 1.0]

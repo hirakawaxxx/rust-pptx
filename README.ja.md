@@ -70,7 +70,7 @@
     </tr>
     <tr>
       <td><strong>Anti-Slop エンジン &amp; ページリズム</strong></td>
-      <td>視覚（<code>card_overload</code> / <code>flat_hierarchy</code> / <code>text_wall</code> / <code>color_noise</code> / <code>emoji_clutter</code>）・言語（<code>ai_copy_fragment</code> / <code>ai_buzzword</code> / <code>slide_pause_comma</code>）・フォント（<code>generic_font_only</code>）の 9 ルール静的 Linter と、6 バー <code>page_rhythm</code> 計器・パレット逸脱警告を内蔵。</td>
+      <td>視覚（<code>card_overload</code> / <code>flat_hierarchy</code> / <code>text_wall</code> / <code>color_noise</code> / <code>emoji_clutter</code>）・言語（<code>ai_copy_fragment</code> / <code>ai_buzzword</code> / <code>slide_pause_comma</code>）・フォント（<code>generic_font_only</code>）の 9 ルール静的 Linter と、ページごとに <code>text_wall</code> / <code>card_overload</code> の上限を変える 5 段階の <code>page_rhythm</code>（1 = 一言、5 = 上限なし）・デッキの緩急警告・パレット逸脱警告を内蔵。</td>
     </tr>
     <tr>
       <td><strong>SQLite 永続化 &amp; ローカル Web UI</strong></td>
@@ -172,7 +172,7 @@ rust-pptx serve --port 3000
 
 ```bash
 # SVG コントラクト検証
-rust-pptx check slide1.svg slide2.svg [--json]
+rust-pptx check slide1.svg slide2.svg [--json] [--rhythm 1-5]
 
 # 内蔵 resvg で PNG プレビュー生成
 rust-pptx preview -i slide1.svg -o preview.png [--scale 1.0]

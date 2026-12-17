@@ -9,6 +9,7 @@ use roxmltree::{Document, Node};
 
 use super::validator::{ValidationError, ViewBox};
 use super::{attr_num, parse_rgb};
+use crate::store::PageRhythm;
 
 const AI_BUZZWORDS: &[&str] = &[
     "シームレス",
@@ -28,12 +29,16 @@ const AI_BUZZWORDS: &[&str] = &[
     "いかがでしたでしょうか",
 ];
 
-/// Runs all 9 Anti-Slop heuristics on a parsed SVG document and appends non-blocking warnings.
+/// Runs the Anti-Slop heuristics on a parsed SVG document and appends non-blocking warnings.
+/// `rhythm` (the page's text-density level) scales the density checks.
 pub(crate) fn collect_slop_warnings(
     doc: &Document<'_>,
     vb: ViewBox,
+    rhythm: PageRhythm,
     warnings: &mut Vec<ValidationError>,
 ) {
+    let limits = rhythm.limits();
+    let level = rhythm.level();
     let mut rounded_cards = 0usize;
     let mut card_dims: Vec<(f64, f64)> = Vec::new();
     let mut font_sizes: Vec<f64> = Vec::new();
@@ -138,11 +143,19 @@ pub(crate) fn collect_slop_warnings(
         }
     }
 
-    // 1. card_overload
+    // 1. card_overload (scaled by page rhythm level)
     let max_same_size_cards = max_matching_rect_group(&card_dims);
-    if rounded_cards >= 4 || max_same_size_cards >= 3 {
+    let too_many_rounded = limits
+        .max_rounded_cards
+        .is_some_and(|max| rounded_cards >= max);
+    let too_many_identical = limits
+        .max_identical_cards
+        .is_some_and(|max| max_same_size_cards >= max);
+    if too_many_rounded || too_many_identical {
         warnings.push(ValidationError::new("card_overload", format!(
-                "card grid overload detected (rounded_cards={rounded_cards}, identical_size_cards={max_same_size_cards}); prefer whitespace, alignment, and hairline dividers over boxed cards"
+                "card grid overload for page_rhythm {level} (rounded_cards={rounded_cards}, identical_size_cards={max_same_size_cards}; level {level} allows fewer than {} rounded / {} same-size cards); prefer whitespace, alignment, and hairline dividers over boxed cards, or raise page_rhythm if this page is meant to be dense",
+                limits.max_rounded_cards.map_or("any".to_string(), |n| n.to_string()),
+                limits.max_identical_cards.map_or("any".to_string(), |n| n.to_string()),
             ), Some("rect")));
     }
 
@@ -160,11 +173,27 @@ pub(crate) fn collect_slop_warnings(
         }
     }
 
-    // 3. text_wall
-    if weighted_chars > 220.0 {
+    // 3. text_wall / rhythm_underfilled (scaled by page rhythm level)
+    if let Some(max) = limits.max_weighted_chars
+        && weighted_chars > max
+    {
+        let next = PageRhythm::from_level(i64::from(level) + 1)
+            .map(|r| {
+                format!(
+                    ", or raise page_rhythm to {} if this page is meant to carry detail",
+                    r.level()
+                )
+            })
+            .unwrap_or_default();
         warnings.push(ValidationError::new("text_wall", format!(
-                "high slide text density (~{:.0} CJK-equivalent chars > 220); trim slide copy and move detail into speaker_notes",
-                weighted_chars
+                "slide text density (~{weighted_chars:.0} CJK-equivalent chars) exceeds the page_rhythm {level} limit of {max:.0}; trim slide copy and move detail into speaker_notes{next}"
+            ), Some("text")));
+    }
+    if let Some(min) = limits.min_weighted_chars
+        && weighted_chars < min
+    {
+        warnings.push(ValidationError::new("rhythm_underfilled", format!(
+                "page_rhythm {level} declares an information-dense page but it holds only ~{weighted_chars:.0} CJK-equivalent chars (< {min:.0}); add the supporting facts, numbers and annotations, or lower page_rhythm"
             ), Some("text")));
     }
 
@@ -288,7 +317,8 @@ fn has_slide_pause_comma(heading: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::svg::validate_svg;
+    use crate::store::PageRhythm;
+    use crate::svg::{validate_svg, validate_svg_with_rhythm};
 
     #[test]
     fn detects_visual_language_and_typography_slop() {
@@ -327,22 +357,123 @@ mod tests {
         }
     }
 
-    #[test]
-    fn text_wall_warns_only_over_the_density_threshold() {
-        let japanese = "あ".repeat(200);
+    fn codes_for(svg: &str, rhythm: Option<PageRhythm>) -> Vec<String> {
+        let report = validate_svg_with_rhythm(svg, rhythm);
+        assert!(report.valid, "{:?}", report.errors);
+        report.warnings.into_iter().map(|w| w.code).collect()
+    }
+
+    fn text_svg(weighted: usize) -> String {
+        // `weighted` CJK chars plus 10 ASCII words (= 20 weighted chars) in a tspan.
+        let japanese = "あ".repeat(weighted - 20);
         let english = "word ".repeat(10);
-        for (suffix, should_warn) in [("", false), ("文", true)] {
-            let svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
-                    <text x="80" y="160">{japanese}<tspan>{english}{suffix}</tspan></text>
-                </svg>"#
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+                <text x="80" y="160">{japanese}<tspan>{english}</tspan></text>
+            </svg>"#
+        )
+    }
+
+    #[test]
+    fn text_wall_threshold_follows_page_rhythm_level() {
+        for (rhythm, limit) in [
+            (PageRhythm::Statement, 80),
+            (PageRhythm::Focus, 160),
+            (PageRhythm::Standard, 300),
+            (PageRhythm::Dense, 550),
+        ] {
+            let at = codes_for(&text_svg(limit), Some(rhythm));
+            assert!(
+                !at.iter().any(|c| c == "text_wall"),
+                "{rhythm:?} at limit: {at:?}"
             );
-            let report = validate_svg(&svg);
-            assert!(report.valid);
-            assert_eq!(
-                report.warnings.iter().any(|w| w.code == "text_wall"),
-                should_warn
+            let over = codes_for(&text_svg(limit + 1), Some(rhythm));
+            assert!(
+                over.iter().any(|c| c == "text_wall"),
+                "{rhythm:?} over limit: {over:?}"
             );
         }
+        let free = codes_for(&text_svg(2000), Some(PageRhythm::Free));
+        assert!(!free.iter().any(|c| c == "text_wall"));
+        // No rhythm = level 3.
+        assert!(
+            !codes_for(&text_svg(300), None)
+                .iter()
+                .any(|c| c == "text_wall")
+        );
+        assert!(
+            codes_for(&text_svg(301), None)
+                .iter()
+                .any(|c| c == "text_wall")
+        );
+    }
+
+    #[test]
+    fn root_data_page_rhythm_attribute_sets_level_unless_overridden() {
+        let svg = text_svg(120).replacen("<svg ", r#"<svg data-page-rhythm="1" "#, 1);
+        assert!(codes_for(&svg, None).iter().any(|c| c == "text_wall"));
+        assert!(
+            !codes_for(&svg, Some(PageRhythm::Standard))
+                .iter()
+                .any(|c| c == "text_wall")
+        );
+        let bad = text_svg(120).replacen("<svg ", r#"<svg data-page-rhythm="9" "#, 1);
+        assert!(
+            codes_for(&bad, None)
+                .iter()
+                .any(|c| c == "invalid_page_rhythm")
+        );
+    }
+
+    #[test]
+    fn dense_levels_warn_when_underfilled() {
+        let sparse = text_svg(120);
+        for (rhythm, expect) in [
+            (PageRhythm::Statement, false),
+            (PageRhythm::Focus, false),
+            (PageRhythm::Standard, false),
+            (PageRhythm::Dense, true),
+            (PageRhythm::Free, true),
+        ] {
+            let codes = codes_for(&sparse, Some(rhythm));
+            assert_eq!(
+                codes.iter().any(|c| c == "rhythm_underfilled"),
+                expect,
+                "{rhythm:?}: {codes:?}"
+            );
+        }
+        assert!(
+            !codes_for(&text_svg(320), Some(PageRhythm::Free))
+                .iter()
+                .any(|c| c == "rhythm_underfilled")
+        );
+    }
+
+    #[test]
+    fn card_overload_threshold_follows_page_rhythm_level() {
+        let cards = |n: usize| {
+            let rects: String = (0..n)
+                .map(|i| {
+                    format!(
+                        r##"<rect x="{}" y="200" width="200" height="200" rx="8" fill="#FFFFFF"/>"##,
+                        40 + i * 240
+                    )
+                })
+                .collect();
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">{rects}</svg>"#
+            )
+        };
+        let has = |n, r| {
+            codes_for(&cards(n), Some(r))
+                .iter()
+                .any(|c| c == "card_overload")
+        };
+        assert!(has(2, PageRhythm::Statement));
+        assert!(!has(2, PageRhythm::Focus));
+        assert!(has(3, PageRhythm::Standard));
+        assert!(!has(4, PageRhythm::Dense));
+        assert!(has(5, PageRhythm::Dense));
+        assert!(!has(5, PageRhythm::Free));
     }
 }

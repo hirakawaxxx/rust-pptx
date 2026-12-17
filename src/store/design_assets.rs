@@ -275,7 +275,7 @@ impl Store {
             bail!("cannot attach user layout to built-in kit: {kid}");
         }
         let now = now_iso8601();
-        let rhythm_str = input.page_rhythm.map(super::models::PageRhythm::as_str);
+        let rhythm_level = input.page_rhythm.map(super::models::PageRhythm::level);
         self.connection().execute(
             "INSERT INTO layouts (id, kit_id, name, page_type, page_rhythm, svg_content, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -290,7 +290,7 @@ impl Store {
                 input.kit_id,
                 input.name,
                 input.page_type.as_str(),
-                rhythm_str,
+                rhythm_level,
                 input.svg_content,
                 now,
             ],
@@ -414,7 +414,7 @@ mod tests {
                 kit_id: Some(kit.id.clone()),
                 name: "IR Cover".to_string(),
                 page_type: LayoutPageType::Cover,
-                page_rhythm: Some(PageRhythm::Anchor),
+                page_rhythm: Some(PageRhythm::Statement),
                 svg_content: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><g data-pptx-placeholder="title" data-pptx-bounds="64 120 900 100"><text x="64" y="180" font-size="40" fill="#111111">Title</text></g></svg>"##.to_string(),
             })
             .expect("save layout");

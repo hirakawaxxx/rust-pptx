@@ -8,8 +8,8 @@ use crate::pptx::{
     RoundtripOptions, SlideInput, export_project_to_file, roundtrip_pptx_file,
     write_minimal_pptx_file, write_pptx_from_svgs,
 };
-use crate::store::Store;
-use crate::svg::{load_system_fontdb, render_svg_to_png, validate_svg};
+use crate::store::{PageRhythm, Store};
+use crate::svg::{load_system_fontdb, render_svg_to_png, validate_svg, validate_svg_with_rhythm};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -80,6 +80,10 @@ pub enum Command {
         /// Print validation results as JSON
         #[arg(long)]
         json: bool,
+        /// Page text-density level 1-5 for every file (1 = one message only, 5 = no text limit).
+        /// Default: each file's `<svg data-page-rhythm="N">` attribute, else 3.
+        #[arg(long, value_parser = parse_page_rhythm)]
+        rhythm: Option<PageRhythm>,
     },
     /// Render an SVG file to PNG using resvg
     Preview {
@@ -151,7 +155,11 @@ pub async fn run(cli: Cli) -> Result<()> {
             base.as_deref(),
             &replace,
         ),
-        Command::Check { files, json } => run_check(&files, json),
+        Command::Check {
+            files,
+            json,
+            rhythm,
+        } => run_check(&files, json, rhythm),
         Command::Preview {
             input,
             output,
@@ -360,12 +368,16 @@ fn read_slide(svg_path: &Path) -> Result<SlideInput> {
     })
 }
 
-fn run_check(files: &[PathBuf], as_json: bool) -> Result<()> {
+fn parse_page_rhythm(raw: &str) -> std::result::Result<PageRhythm, String> {
+    raw.parse().map_err(|err: anyhow::Error| err.to_string())
+}
+
+fn run_check(files: &[PathBuf], as_json: bool, rhythm: Option<PageRhythm>) -> Result<()> {
     let mut results = Vec::with_capacity(files.len());
     for path in files {
         let svg = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read SVG file: {}", path.display()))?;
-        results.push((path, validate_svg(&svg)));
+        results.push((path, validate_svg_with_rhythm(&svg, rhythm)));
     }
     let failed = results.iter().filter(|(_, r)| !r.valid).count();
 

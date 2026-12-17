@@ -79,10 +79,14 @@ fn map_slide_revision(row: &Row<'_>, offset: usize) -> rusqlite::Result<SlideRev
 
 pub(super) fn parse_opt_page_rhythm(
     col: usize,
-    raw: Option<String>,
+    raw: Option<i64>,
 ) -> rusqlite::Result<Option<PageRhythm>> {
-    raw.map(|s| PageRhythm::from_str(&s).map_err(|err| text_conversion_error(col, err)))
-        .transpose()
+    raw.map(|level| {
+        PageRhythm::from_level(level).ok_or_else(|| {
+            text_conversion_error(col, format!("page_rhythm must be 1-5, got {level}"))
+        })
+    })
+    .transpose()
 }
 
 fn map_slide_with_revision(row: &Row<'_>) -> rusqlite::Result<SlideWithRevision> {
@@ -237,11 +241,11 @@ impl Store {
             .context("failed to start upsert_slide transaction")?;
 
         let candidate_slide_id = new_id();
-        let rhythm_str = input.page_rhythm.map(PageRhythm::as_str);
+        let rhythm_level = input.page_rhythm.map(PageRhythm::level);
         let (slide_id, effective_title, effective_rhythm_raw, effective_layout_id): (
             String,
             Option<String>,
-            Option<String>,
+            Option<i64>,
             Option<String>,
         ) = tx.query_row(
             "INSERT INTO slides (id, project_id, page_index, title, page_rhythm, layout_id, current_revision_id, updated_at)
@@ -257,16 +261,13 @@ impl Store {
                 input.project_id,
                 input.page_index,
                 input.title,
-                rhythm_str,
+                rhythm_level,
                 input.layout_id,
                 now,
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
-        let effective_rhythm = effective_rhythm_raw
-            .as_deref()
-            .map(PageRhythm::from_str)
-            .transpose()?;
+        let effective_rhythm = parse_opt_page_rhythm(2, effective_rhythm_raw)?;
 
         let max_rev: i64 = tx.query_row(
             "SELECT COALESCE(MAX(revision_no), 0) FROM slide_revisions WHERE slide_id = ?1",
@@ -553,7 +554,7 @@ mod tests {
                 project_id: project.id.clone(),
                 page_index: 1,
                 title: Some("Cover".to_string()),
-                page_rhythm: Some(PageRhythm::Anchor),
+                page_rhythm: Some(PageRhythm::Statement),
                 layout_id: None,
                 svg_content: "<svg><rect id=\"v1\"/></svg>".to_string(),
                 speaker_notes: Some("Intro notes".to_string()),
@@ -564,7 +565,7 @@ mod tests {
             .expect("upsert rev 1");
         assert_eq!(rev1.revision.revision_no, 1);
         assert_eq!(rev1.slide.title.as_deref(), Some("Cover"));
-        assert_eq!(rev1.slide.page_rhythm, Some(PageRhythm::Anchor));
+        assert_eq!(rev1.slide.page_rhythm, Some(PageRhythm::Statement));
         assert_eq!(
             rev1.slide.current_revision_id.as_deref(),
             Some(rev1.revision.id.as_str())
@@ -587,7 +588,7 @@ mod tests {
             .expect("upsert rev 2");
         assert_eq!(rev2.slide.id, rev1.slide.id);
         assert_eq!(rev2.slide.title.as_deref(), Some("Cover"));
-        assert_eq!(rev2.slide.page_rhythm, Some(PageRhythm::Anchor));
+        assert_eq!(rev2.slide.page_rhythm, Some(PageRhythm::Statement));
         assert_eq!(rev2.revision.revision_no, 2);
         assert_eq!(rev2.revision.validation_status, ValidationStatus::Invalid);
 
@@ -597,7 +598,7 @@ mod tests {
                 project_id: project.id.clone(),
                 page_index: 2,
                 title: Some("Agenda".to_string()),
-                page_rhythm: Some(PageRhythm::Breathing),
+                page_rhythm: Some(PageRhythm::Focus),
                 layout_id: None,
                 svg_content: "<svg><text>Agenda</text></svg>".to_string(),
                 speaker_notes: None,
@@ -607,7 +608,7 @@ mod tests {
             })
             .expect("upsert page 2");
         assert_eq!(page2.slide.page_index, 2);
-        assert_eq!(page2.slide.page_rhythm, Some(PageRhythm::Breathing));
+        assert_eq!(page2.slide.page_rhythm, Some(PageRhythm::Focus));
 
         // Verify list_slides ordering and active revisions
         let slides = store.list_slides(&project.id).expect("list slides");

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{attr_num, parse_rgb};
 
-use crate::store::ValidationStatus;
+use crate::store::{PageRhythm, ValidationStatus};
 
 /// Elements allowed by the MVP `ppt-master` SVG contract.
 /// Any element outside this list is rejected (fail-closed).
@@ -91,7 +91,16 @@ impl ValidationReport {
 }
 
 /// Validates an SVG document against the MVP `ppt-master` contract using a fail-closed policy.
+///
+/// Anti-Slop density checks use the default level 3 limits; see [`validate_svg_with_rhythm`].
 pub fn validate_svg(svg: &str) -> ValidationReport {
+    validate_svg_with_rhythm(svg, None)
+}
+
+/// Like [`validate_svg`], but scales the Anti-Slop density checks (`text_wall`,
+/// `card_overload`, `rhythm_underfilled`) to the page's text-density level.
+/// `None` falls back to the root `<svg data-page-rhythm="1-5">` attribute, then level 3.
+pub fn validate_svg_with_rhythm(svg: &str, rhythm: Option<PageRhythm>) -> ValidationReport {
     let mut errors = Vec::new();
     let mut reader = Reader::from_str(svg);
     reader.config_mut().trim_text(false);
@@ -166,7 +175,7 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
     }
 
     let warnings = match (errors.is_empty(), view_box) {
-        (true, Some(vb)) => collect_quality_warnings(svg, vb),
+        (true, Some(vb)) => collect_quality_warnings(svg, vb, rhythm),
         _ => Vec::new(),
     };
 
@@ -210,11 +219,32 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
     }
 }
 
-fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
+fn collect_quality_warnings(
+    svg: &str,
+    vb: ViewBox,
+    rhythm: Option<PageRhythm>,
+) -> Vec<ValidationError> {
     let Ok(doc) = Document::parse(svg) else {
         return Vec::new();
     };
     let mut warnings = Vec::new();
+    // A caller-supplied level wins; otherwise the root `data-page-rhythm` attribute; otherwise 3.
+    let rhythm = rhythm
+        .or_else(|| {
+            let raw = doc.root_element().attribute("data-page-rhythm")?;
+            match raw.parse::<PageRhythm>() {
+                Ok(r) => Some(r),
+                Err(err) => {
+                    warnings.push(ValidationError::new(
+                        "invalid_page_rhythm",
+                        format!("ignoring data-page-rhythm=\"{raw}\": {err}; using level 3"),
+                        Some("svg"),
+                    ));
+                    None
+                }
+            }
+        })
+        .unwrap_or_default();
     let mut bg_rgb: (u8, u8, u8) = (255, 255, 255);
     let mut found_bg = false;
     let mut text_boxes: Vec<(f64, f64, f64, f64, String)> = Vec::new();
@@ -351,7 +381,7 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
         }
     }
 
-    super::slop::collect_slop_warnings(&doc, vb, &mut warnings);
+    super::slop::collect_slop_warnings(&doc, vb, rhythm, &mut warnings);
     warnings
 }
 
