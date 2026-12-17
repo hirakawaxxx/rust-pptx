@@ -1,6 +1,7 @@
 pub mod chart;
 pub mod preview;
 mod slop;
+pub mod stroke;
 pub mod table;
 pub mod validator;
 
