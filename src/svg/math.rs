@@ -63,7 +63,6 @@ const NARY: &[(&str, &str, bool)] = &[
 
 #[rustfmt::skip]
 const FUNCTIONS: &[&str] = &[
-   
     "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
     "log", "ln", "lg", "exp", "lim", "max", "min", "sup", "inf", "det", "gcd", "arg", "deg", "dim",
     "ker", "hom", "Pr", "liminf", "limsup",
