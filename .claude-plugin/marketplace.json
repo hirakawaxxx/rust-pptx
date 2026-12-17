@@ -1,0 +1,28 @@
+{
+  "name": "rust-pptx",
+  "owner": {
+    "name": "hirakawaxxx",
+    "url": "https://github.com/hirakawaxxx"
+  },
+  "metadata": {
+    "description": "Claude Code plugin for rust-pptx: the rust-pptx-deck skill plus the rust-pptx MCP server."
+  },
+  "plugins": [
+    {
+      "name": "rust-pptx",
+      "source": "./",
+      "description": "Build natively editable 16:9 PowerPoint decks from SVG. Ships the rust-pptx-deck skill and starts `rust-pptx stdio` (the rust-pptx binary must be on PATH).",
+      "license": "MIT",
+      "homepage": "https://github.com/hirakawaxxx/rust-pptx",
+      "repository": "https://github.com/hirakawaxxx/rust-pptx",
+      "keywords": ["pptx", "powerpoint", "slides", "svg", "mcp"],
+      "skills": ["./assets/skills/rust-pptx-deck"],
+      "mcpServers": {
+        "rust-pptx": {
+          "command": "rust-pptx",
+          "args": ["stdio"]
+        }
+      }
+    }
+  ]
+}
