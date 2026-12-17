@@ -22,10 +22,11 @@
 | Office プリセット図形 | `rect` / `g` に `data-pptx-preset` | 187 種の `<a:prstGeom>`（調整値付き、コネクタは `p:cxnSp`）へ変換（§5.2） |
 | 画像の切り抜き | `clipPath` | `<image clip-path>` を図形で切り抜いた画像（`ellipse` / `roundRect` / プリセット / 自由図形のピクチャ）へ変換（§5.3） |
 | 影・グロー | `filter` と `feDropShadow` ほか | 図形・画像・テキスト・プリセットの `filter` を `<a:outerShdw>` / `<a:glow>` へ変換（§5.4） |
+| パターン塗り | `pattern` | `data-pptx-pattern` のプリセット 54 種を `<a:pattFill>` へ、`data-pptx-text-image-fill` を文字の画像塗りへ変換（§5.5） |
 | 線端マーカー | `marker` | `marker-start` / `marker-end` を `<a:headEnd>` / `<a:tailEnd>` へ変換（§5.1） |
 
 ## 4. 禁止事項
-- 許可リスト外の要素: `foreignObject`, `script`, `style`, §5.4 以外の `fe*`（`feTurbulence` など）, `animate*`, `mask`, `pattern`, `switch`, `iframe` 等。
+- 許可リスト外の要素: `foreignObject`, `script`, `style`, §5.4 以外の `fe*`（`feTurbulence` など）, `animate*`, `mask`, `switch`, `iframe` 等。
 - イベントハンドラ属性: `onclick`, `onload` など `on` で始まる属性全般。
 - `javascript:` スキームを含む `href` / `xlink:href`。
 
@@ -95,3 +96,20 @@ PowerPoint の 187 種のプリセット図形（`ST_ShapeType`）を、調整�
 - ずらし量（`dx` / `dy`）があれば外側の影 `a:outerShdw`（`blurRad` = `stdDeviation`×2、`dist` = ずらし量、`dir` = 向き）、なければ光彩 `a:glow`（`rad` = `stdDeviation`）です。
 - 使える要素は `feDropShadow`、`feGaussianBlur`、`feOffset`、`feFlood`、`feComposite`、`feMerge`、`feMergeNode`、`feComponentTransfer`、`feFuncA`（`type="linear"` の `slope` のみ）です。ぼかしは 1 つだけにしてください。色と不透明度は `flood-color` / `flood-opacity`（と `slope`）から取ります。
 - 見た目は近似です。PowerPoint の影はぼかしの付き方が SVG と少し異なります。テキストの影は文字ごとの効果（`a:rPr` の `a:effectLst`）として出力します。
+
+### 5.5 テキスト装飾・パターン塗り・グラデーション
+| SVG | DrawingML |
+|---|---|
+| `letter-spacing`（px、`pt`、`em` も可） | `a:rPr@spc` |
+| `<tspan baseline-shift="super|sub">` | `a:rPr@baseline`（+30% / -25%） |
+| `text-decoration="underline"` / `"line-through"`（両方も可） | `u="sng"` / `strike="sngStrike"` |
+| テキストの `stroke` | 文字の輪郭 `a:ln`（`fill="none"` なら輪郭だけの文字） |
+| テキストの `fill="url(#グラデーション)"` | 文字のグラデーション塗り |
+| `xml:space="preserve"` | 連続する空白をそのまま残します。既定では改行・タブを空白にし、連続した空白を 1 つにまとめ、行頭と行末の空白を除きます |
+| 行頭の `•` `·` `●` `▪` `■` `◆` `◇` `◦` `‣` + 空白 | 段落の箇条書き `a:buChar`（記号の色は先頭の文字色） |
+| `radialGradient` の `fx` / `fy` | 焦点位置 `a:fillToRect` |
+| `stroke="url(#グラデーション)"` | 線のグラデーション（破線などの指定は保たれます） |
+
+**パターン塗り**: `<pattern data-pptx-pattern="プリセット名">` は DrawingML のプリセット模様（`pct5`〜`pct90`、`horz`、`vert`、`ltUpDiag`、`wdUpDiag`、`dkDnDiag`、`dashHorz`、`cross`、`diagCross`、`smCheck`、`lgGrid`、`dotGrid`、`smConfetti`、`horzBrick`、`weave`、`plaid`、`sphere`、`zigZag`、`wave`、`trellis` など全 54 種）になります。タイルの中身はプレビュー専用です。前景色と背景色は `data-pptx-fg` / `data-pptx-bg`、指定がなければ最初の `<rect>` の塗りを背景、その他の最初の線または塗りを前景とします。名前のない `<pattern>`、未知のプリセット名、`patternTransform` はエラーです。
+
+**文字の画像塗り**: `<pattern data-pptx-text-image-fill="stretch|tile">` の中に `<image>` を 1 つ置き、`<text fill="url(#id)">` で参照すると、文字を画像で塗れます（`a:blipFill`）。
