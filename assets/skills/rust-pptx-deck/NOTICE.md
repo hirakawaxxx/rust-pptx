@@ -2,7 +2,7 @@
 
 Parts of this skill are ported or adapted from **ppt-master**
 (<https://github.com/hugohe3/ppt-master>, `skills/ppt-master/` at commit `d82568f`).
-Files carrying an `<!-- upstream: ... -->` header come from there; the rest are written for rust-pptx.
+Ported files keep their upstream relative paths and are listed in `assets/skills/UPSTREAM.md` of the rust-pptx repository; the rest are written for rust-pptx.
 ppt-master is distributed under the MIT License, reproduced below.
 
 ```text
