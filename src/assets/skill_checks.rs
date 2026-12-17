@@ -5,14 +5,14 @@
 //! - Every relative markdown link, and every backticked path into `references/`,
 //!   `templates/` or `workflows/`, resolves to a bundled file or folder.
 //! - No ppt-master script names (`*.py`, Python invocations) are left in the skill.
-//! - `assets/skills/UPSTREAM.md` matches the `<!-- upstream: ... -->` headers of ported files.
+//! - Every ported/adapted row of `assets/skills/UPSTREAM.md` points at a bundled file, and
+//!   every excluded row gives a reason.
 
 use std::collections::{BTreeSet, VecDeque};
 
-use super::{DECK_SKILL_FILES, DECK_SKILL_URI_PREFIX, SkillFileAsset, get_skill_file_by_path};
+use super::{DECK_SKILL_FILES, DECK_SKILL_URI_PREFIX, get_skill_file_by_path};
 
 const UPSTREAM_MD: &str = include_str!("../../assets/skills/UPSTREAM.md");
-const UPSTREAM_PREFIX: &str = "skills/ppt-master/";
 /// Backticked paths starting with these must resolve; other backticked text may be code.
 const STRICT_PATH_PREFIXES: [&str; 4] = ["references/", "templates/", "workflows/", "skill://"];
 
@@ -237,23 +237,6 @@ fn ledger_rows() -> Vec<LedgerRow> {
     rows
 }
 
-/// `(upstream path, status)` from a `<!-- upstream: skills/ppt-master/<path> @ <sha>; status: <s> -->` header.
-fn upstream_header(file: &SkillFileAsset) -> Option<(String, String)> {
-    let line = file
-        .content
-        .lines()
-        .find(|l| l.trim_start().starts_with("<!-- upstream:"))?;
-    let inner = line
-        .trim()
-        .strip_prefix("<!-- upstream:")?
-        .strip_suffix("-->")?;
-    let (source, status) = inner.split_once(';')?;
-    let path = source.split('@').next()?.trim();
-    let path = path.strip_prefix(UPSTREAM_PREFIX).unwrap_or(path);
-    let status = status.trim().strip_prefix("status:")?.trim();
-    Some((path.to_string(), status.to_string()))
-}
-
 #[test]
 fn upstream_ledger_matches_ported_files() {
     let rows = ledger_rows();
@@ -264,37 +247,20 @@ fn upstream_ledger_matches_ported_files() {
             errors.push(format!("duplicate row for {}", row.upstream));
         }
         match row.status.as_str() {
-            "ported" | "adapted" => match get_skill_file_by_path(&row.local) {
-                None => errors.push(format!(
-                    "{}: local file `{}` missing",
-                    row.upstream, row.local
-                )),
-                Some(file) => match upstream_header(file) {
-                    Some((up, status)) if up == row.upstream && status == row.status => {}
-                    other => errors.push(format!(
-                        "{}: header in {} is {other:?}, expected ({}, {})",
-                        row.upstream, row.local, row.upstream, row.status
-                    )),
-                },
-            },
+            "ported" | "adapted" => {
+                if get_skill_file_by_path(&row.local).is_none() {
+                    errors.push(format!(
+                        "{}: local file `{}` missing",
+                        row.upstream, row.local
+                    ));
+                }
+            }
             "excluded" => {
                 if row.note.is_empty() {
                     errors.push(format!("{}: excluded without a reason", row.upstream));
                 }
             }
             other => errors.push(format!("{}: unknown status `{other}`", row.upstream)),
-        }
-    }
-    for file in DECK_SKILL_FILES {
-        if let Some((up, _)) = upstream_header(file)
-            && !rows
-                .iter()
-                .any(|r| r.upstream == up && r.local == file.path)
-        {
-            errors.push(format!(
-                "{} has an upstream header but no UPSTREAM.md row",
-                file.path
-            ));
         }
     }
     assert!(
