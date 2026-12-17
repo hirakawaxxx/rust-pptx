@@ -19,9 +19,6 @@ use super::{
     NS_DOC_RELS, NS_DRAWINGML, NS_PRESENTATIONML, SLIDE_HEIGHT_16_9_EMU, SLIDE_WIDTH_16_9_EMU,
 };
 
-/// Default pixels-to-EMU scale at 96 DPI (1px = 9,525 EMU).
-pub const EMU_PER_PX: f64 = 9_525.0;
-
 /// Image binary extracted from an SVG `<image>` element to embed under `ppt/media/`.
 #[derive(Debug, Clone)]
 pub struct EmbeddedImage {
@@ -235,34 +232,27 @@ impl Default for StyleState {
     }
 }
 
+/// A solid paint with its alpha scaled by both opacities; `None` for gradients, `none`, or fully transparent.
+fn solid_with_opacity(paint: &Paint, paint_opacity: f64, opacity: f64) -> Option<Rgba> {
+    let Paint::Solid(color) = paint else {
+        return None;
+    };
+    let mut color = *color;
+    color.a = (color.a * paint_opacity * opacity).clamp(0.0, 1.0);
+    if color.a <= 0.0 { None } else { Some(color) }
+}
+
 impl StyleState {
     fn effective_fill(&self) -> Option<Rgba> {
-        match &self.fill {
-            Paint::None | Paint::Gradient(_) => None,
-            Paint::Solid(color) => {
-                let mut color = *color;
-                color.a = (color.a * self.fill_opacity * self.opacity).clamp(0.0, 1.0);
-                if color.a <= 0.0 { None } else { Some(color) }
-            }
-        }
+        solid_with_opacity(&self.fill, self.fill_opacity, self.opacity)
     }
 
     fn effective_stroke(&self) -> Option<(Rgba, f64)> {
         if self.stroke_width <= 0.0 {
             return None;
         }
-        match &self.stroke {
-            Paint::None | Paint::Gradient(_) => None,
-            Paint::Solid(color) => {
-                let mut color = *color;
-                color.a = (color.a * self.stroke_opacity * self.opacity).clamp(0.0, 1.0);
-                if color.a <= 0.0 {
-                    None
-                } else {
-                    Some((color, self.stroke_width))
-                }
-            }
-        }
+        solid_with_opacity(&self.stroke, self.stroke_opacity, self.opacity)
+            .map(|color| (color, self.stroke_width))
     }
 
     fn apply_node(&self, node: Node<'_, '_>) -> Self {
@@ -649,18 +639,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         self.writer
             .write_event(Event::End(BytesEnd::new("p:nvGraphicFramePr")))?;
 
-        self.writer
-            .write_event(Event::Start(BytesStart::new("p:xfrm")))?;
-        let mut off = BytesStart::new("a:off");
-        off.push_attribute(("x", x.to_string().as_str()));
-        off.push_attribute(("y", y.to_string().as_str()));
-        self.writer.write_event(Event::Empty(off))?;
-        let mut ext = BytesStart::new("a:ext");
-        ext.push_attribute(("cx", cx.to_string().as_str()));
-        ext.push_attribute(("cy", cy.to_string().as_str()));
-        self.writer.write_event(Event::Empty(ext))?;
-        self.writer
-            .write_event(Event::End(BytesEnd::new("p:xfrm")))?;
+        self.write_xfrm_tag("p:xfrm", x, y, cx, cy)?;
 
         self.writer
             .write_event(Event::Start(BytesStart::new("a:graphic")))?;
@@ -1359,12 +1338,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
     }
 
     fn emit_image(&mut self, node: Node<'_, '_>, transform: Affine2D) -> Result<()> {
-        let Some(href) = node
-            .attributes()
-            .find(|a| a.name() == "href")
-            .map(|a| a.value().trim())
-            .filter(|v| !v.is_empty())
-        else {
+        let Some(href) = find_href_attr(node) else {
             return Ok(());
         };
 
@@ -1690,10 +1664,10 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         let embedded = build_chart_assets(&spec, rel_id.clone(), chart_index)?;
         self.charts.push(embedded);
 
-        let x = ((bounds.x - self.view_box.min_x) * self.view_box.scale_x()).round() as i64;
-        let y = ((bounds.y - self.view_box.min_y) * self.view_box.scale_y()).round() as i64;
-        let cx = ((bounds.width * self.view_box.scale_x()).round() as i64).max(1);
-        let cy = ((bounds.height * self.view_box.scale_y()).round() as i64).max(1);
+        let x = self.view_box.to_emu_x(bounds.x);
+        let y = self.view_box.to_emu_y(bounds.y);
+        let cx = self.view_box.to_emu_w(bounds.width).max(1);
+        let cy = self.view_box.to_emu_h(bounds.height).max(1);
 
         let shape_id = self.alloc_id().to_string();
         let name = format!("Chart {chart_index}");
@@ -1710,22 +1684,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         self.writer
             .write_event(Event::End(BytesEnd::new("p:nvGraphicFramePr")))?;
 
-        self.writer
-            .write_event(Event::Start(BytesStart::new("p:xfrm")))?;
-        let x_s = x.to_string();
-        let y_s = y.to_string();
-        let cx_s = cx.to_string();
-        let cy_s = cy.to_string();
-        let mut off = BytesStart::new("a:off");
-        off.push_attribute(("x", x_s.as_str()));
-        off.push_attribute(("y", y_s.as_str()));
-        self.writer.write_event(Event::Empty(off))?;
-        let mut ext = BytesStart::new("a:ext");
-        ext.push_attribute(("cx", cx_s.as_str()));
-        ext.push_attribute(("cy", cy_s.as_str()));
-        self.writer.write_event(Event::Empty(ext))?;
-        self.writer
-            .write_event(Event::End(BytesEnd::new("p:xfrm")))?;
+        self.write_xfrm_tag("p:xfrm", x, y, cx, cy)?;
 
         self.writer
             .write_event(Event::Start(BytesStart::new("a:graphic")))?;
@@ -1796,13 +1755,18 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
     }
 
     fn write_xfrm(&mut self, x: i64, y: i64, cx: i64, cy: i64) -> Result<()> {
+        self.write_xfrm_tag("a:xfrm", x, y, cx, cy)
+    }
+
+    /// Writes `<tag><a:off/><a:ext/></tag>`; `p:xfrm` for graphic frames, `a:xfrm` for shapes.
+    fn write_xfrm_tag(&mut self, tag: &str, x: i64, y: i64, cx: i64, cy: i64) -> Result<()> {
         let x_s = x.to_string();
         let y_s = y.to_string();
         let cx_s = cx.max(0).to_string();
         let cy_s = cy.max(0).to_string();
 
         self.writer
-            .write_event(Event::Start(BytesStart::new("a:xfrm")))?;
+            .write_event(Event::Start(BytesStart::new(tag)))?;
         let mut off = BytesStart::new("a:off");
         off.push_attribute(("x", x_s.as_str()));
         off.push_attribute(("y", y_s.as_str()));
@@ -1811,8 +1775,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         ext.push_attribute(("cx", cx_s.as_str()));
         ext.push_attribute(("cy", cy_s.as_str()));
         self.writer.write_event(Event::Empty(ext))?;
-        self.writer
-            .write_event(Event::End(BytesEnd::new("a:xfrm")))?;
+        self.writer.write_event(Event::End(BytesEnd::new(tag)))?;
         Ok(())
     }
 
@@ -1886,25 +1849,29 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
     fn write_solid_fill(&mut self, color: Rgba) -> Result<()> {
         self.writer
             .write_event(Event::Start(BytesStart::new("a:solidFill")))?;
+        self.write_srgb(color)?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
+        Ok(())
+    }
+
+    /// `<a:srgbClr>` with an `<a:alpha>` child when the color is translucent.
+    fn write_srgb(&mut self, color: Rgba) -> Result<()> {
         let hex = color.hex_rgb();
         let mut srgb = BytesStart::new("a:srgbClr");
         srgb.push_attribute(("val", hex.as_str()));
-
-        if color.a < 0.999 {
-            self.writer.write_event(Event::Start(srgb))?;
-            let alpha_val = ((color.a * 100_000.0).round() as i64).clamp(0, 100_000);
-            let alpha_str = alpha_val.to_string();
-            let mut alpha = BytesStart::new("a:alpha");
-            alpha.push_attribute(("val", alpha_str.as_str()));
-            self.writer.write_event(Event::Empty(alpha))?;
-            self.writer
-                .write_event(Event::End(BytesEnd::new("a:srgbClr")))?;
-        } else {
+        if color.a >= 0.999 {
             self.writer.write_event(Event::Empty(srgb))?;
+            return Ok(());
         }
-
+        self.writer.write_event(Event::Start(srgb))?;
+        let alpha_val = ((color.a * 100_000.0).round() as i64).clamp(0, 100_000);
+        let alpha_str = alpha_val.to_string();
+        let mut alpha = BytesStart::new("a:alpha");
+        alpha.push_attribute(("val", alpha_str.as_str()));
+        self.writer.write_event(Event::Empty(alpha))?;
         self.writer
-            .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
+            .write_event(Event::End(BytesEnd::new("a:srgbClr")))?;
         Ok(())
     }
 
@@ -1932,21 +1899,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
 
             let mut color = stop.color;
             color.a = (color.a * opacity_mul).clamp(0.0, 1.0);
-            let hex = color.hex_rgb();
-            let mut srgb = BytesStart::new("a:srgbClr");
-            srgb.push_attribute(("val", hex.as_str()));
-            if color.a < 0.999 {
-                self.writer.write_event(Event::Start(srgb))?;
-                let alpha_val = ((color.a * 100_000.0).round() as i64).clamp(0, 100_000);
-                let alpha_str = alpha_val.to_string();
-                let mut alpha = BytesStart::new("a:alpha");
-                alpha.push_attribute(("val", alpha_str.as_str()));
-                self.writer.write_event(Event::Empty(alpha))?;
-                self.writer
-                    .write_event(Event::End(BytesEnd::new("a:srgbClr")))?;
-            } else {
-                self.writer.write_event(Event::Empty(srgb))?;
-            }
+            self.write_srgb(color)?;
 
             self.writer.write_event(Event::End(BytesEnd::new("a:gs")))?;
         }
