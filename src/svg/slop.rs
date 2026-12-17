@@ -40,7 +40,7 @@ pub(crate) fn collect_slop_warnings(
     let limits = rhythm.limits();
     let level = rhythm.level();
     let mut cards: Vec<CardRect> = Vec::new();
-    let mut connectors: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    let mut connectors: Vec<Segment> = Vec::new();
     let mut font_sizes: Vec<f64> = Vec::new();
     let mut text_count = 0usize;
     let mut specific_font_count = 0usize;
@@ -260,6 +260,9 @@ pub(crate) fn collect_slop_warnings(
     }
 }
 
+/// Start and end point of a connector (line, polyline or open path).
+type Segment = ((f64, f64), (f64, f64));
+
 /// A card-sized `<rect>` found while scanning the slide.
 struct CardRect {
     x: f64,
@@ -280,10 +283,7 @@ fn distance_to_rect((px, py): (f64, f64), c: &CardRect) -> f64 {
 }
 
 /// Indices of cards joined to a *different* card by at least one connector.
-fn linked_card_indices(
-    cards: &[CardRect],
-    connectors: &[((f64, f64), (f64, f64))],
-) -> BTreeSet<usize> {
+fn linked_card_indices(cards: &[CardRect], connectors: &[Segment]) -> BTreeSet<usize> {
     let near = |p: (f64, f64)| -> Vec<usize> {
         cards
             .iter()
@@ -326,18 +326,18 @@ fn parse_numbers(raw: &str) -> Vec<f64> {
         .collect()
 }
 
-fn polyline_endpoints(points: &str) -> Option<((f64, f64), (f64, f64))> {
+fn polyline_endpoints(points: &str) -> Option<Segment> {
     let nums = parse_numbers(points);
     if nums.len() < 4 {
         return None;
     }
-    let n = nums.len() - nums.len() % 2;
+    let n = nums.len() & !1;
     Some(((nums[0], nums[1]), (nums[n - 2], nums[n - 1])))
 }
 
 /// Start and end points of an open path built from M/L/H/V/C/S/Q/T commands
 /// (absolute or relative). Closed (`Z`) or arc paths are shapes, not connectors.
-fn open_path_endpoints(d: &str) -> Option<((f64, f64), (f64, f64))> {
+fn open_path_endpoints(d: &str) -> Option<Segment> {
     let mut tokens: Vec<String> = Vec::new();
     let mut cur = String::new();
     for ch in d.chars() {
@@ -375,7 +375,7 @@ fn open_path_endpoints(d: &str) -> Option<((f64, f64), (f64, f64))> {
             'C' => 6,
             _ => return None, // Z, A or unknown: not a simple connector
         };
-        if nums.is_empty() || nums.len() % stride != 0 {
+        if nums.is_empty() || !nums.len().is_multiple_of(stride) {
             return None;
         }
         for seg in nums.chunks(stride) {
