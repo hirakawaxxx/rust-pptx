@@ -168,6 +168,15 @@ rust-pptx serve --port 3000
 
 バックグラウンド Web UI サーバーの停止は `rust-pptx stop` を実行します。
 
+**Claude Code プラグインとして入れる場合**（`rust-pptx-deck` スキルを同梱し、`rust-pptx stdio` を起動します。バイナリは `PATH` に置いてください）：
+
+```text
+/plugin marketplace add hirakawaxxx/rust-pptx
+/plugin install rust-pptx@rust-pptx
+```
+
+デッキ作成ガイドの原本は [`assets/skills/rust-pptx-deck/`](assets/skills/rust-pptx-deck/) にあり、`get_deck_guide`・`skill://` リソース・MCP Skills 拡張（`skills/list` / `skills/get`）・プラグインのどれからでも同じ内容が届きます。管理の決まりは [`assets/skills/README.md`](assets/skills/README.md) を参照してください。
+
 ### 3. CLI コマンド
 
 ```bash
@@ -214,7 +223,7 @@ rust-pptx project history <project_id> <page_index>
 | `get_design_asset` | Brand トークン・指針、Layout SVG＋`data-pptx-bounds` スロット、Kit 詳細を取得 |
 | `save_design_asset` | ユーザー独自の Kit / Brand / Layout を SQLite に作成・更新 |
 | `import_pptx_kit` | 既存 `.pptx` の `theme1.xml` とスライド配置枠から Kit（Brand + Layouts）を自動抽出 |
-| `get_deck_guide` | デッキ作成ガイドの節（`overview`・`anti-slop`・`native-charts`・`native-tables` など）を Markdown で返す |
+| `get_deck_guide` | デッキ作成スキルの任意のファイルを返す（`overview`、全ファイル一覧の `index`、`anti-slop` などの短い名前、`references/native-charts.md` などのパス） |
 
 </details>
 
