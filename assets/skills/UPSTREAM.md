@@ -12,16 +12,12 @@ may name upstream scripts that the skill itself must not mention.
 
 ## Rules
 
-1. A ported file keeps its upstream relative path inside the skill folder and starts with
-   a header line: `<!-- upstream: skills/ppt-master/<path> @ d82568f; status: ported|adapted -->`.
-   `ported` means translated or lightly edited; `adapted` means rewritten for rust-pptx
-   (MCP tools instead of scripts, SVG contract limits, and so on).
-2. Every upstream file or folder gets one row below. `excluded` rows need a reason.
-   A folder row (path ending in `/`) covers everything under it.
-3. `cargo test` checks this table against the headers (`src/assets/skill_checks.rs`):
-   ported/adapted rows must point at an existing file whose header matches, and every file
-   with a header must have a row.
-4. To sync with a newer upstream commit: diff upstream between the pinned commit and the new
+1. A ported file keeps its upstream relative path inside the skill folder. Status is
+   `ported` (translated or lightly edited) or `adapted` (rewritten for rust-pptx: MCP tools
+   instead of scripts, SVG contract limits, and so on).
+2. Every upstream file gets one row below; this table is the only record of provenance.
+   `excluded` rows need a reason, and only they may name a folder (path ending in `/`).
+3. To sync with a newer upstream commit: diff upstream between the pinned commit and the new
    one, update the affected files and rows, then bump the pinned commit above.
 
 ## Files
