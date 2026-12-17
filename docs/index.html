@@ -340,10 +340,10 @@ rust-pptx update --from-source
 ./target/release/rust-pptx stop
 
 # SVG ファイルの規約・品質チェック
-./target/release/rust-pptx check assets/templates/*.svg
+./target/release/rust-pptx check assets/skills/rust-pptx-deck/templates/*.svg
 
 # SVG 群から直接 PPTX をビルド
-./target/release/rust-pptx build -o deck.pptx assets/templates/01_cover.svg assets/templates/04_summary.svg</code></pre>
+./target/release/rust-pptx build -o deck.pptx assets/skills/rust-pptx-deck/templates/01_cover.svg assets/skills/rust-pptx-deck/templates/04_summary.svg</code></pre>
         <p>
           <code>serve</code> を起動すると、<code>http://127.0.0.1:3030/</code> でローカル Web UI、
           <code>http://127.0.0.1:3030/mcp</code> で Streamable HTTP MCP エンドポイントが同一の SQLite DB を共有して動作します。
