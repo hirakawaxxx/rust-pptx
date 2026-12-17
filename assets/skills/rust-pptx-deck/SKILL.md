@@ -38,7 +38,7 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 
 ## 詳細ガイド（必要になったら読む）
 
-`get_deck_guide(topic: "<topic>")` で取得する（Skills 対応クライアントでは `skill://rust-pptx-deck/` 以下の同名ファイルでも読める）。
+`get_deck_guide(topic: "<topic>")` で取得する。topic には下の名前のほか、このフォルダからの相対パス（例：`references/anti-slop.md`）も渡せる。`get_deck_guide(topic: "index")` で全ファイルの一覧が返る。Skills 対応クライアントでは `skill://rust-pptx-deck/` 以下の同じパスでも読める。
 
 - `anti-slop`：警告が出たとき（`references/anti-slop.md`）
 - `native-charts`：グラフを PowerPoint で編集可能にするとき（`references/native-charts.md`）
@@ -48,3 +48,6 @@ description: Create and refine natively editable 16:9 PowerPoint (.pptx) present
 - `pptx-roundtrip`：既存の PPTX にスライドを追加するとき（`references/pptx-roundtrip.md`）
 - `svg-contract`：SVG の契約仕様を確かめるとき（`references/svg-contract.md`）
 - `strategist` / `executor`：構成設計とスライド生成の詳しい役割指示（`references/strategist.md` / `references/executor.md`）
+- テンプレート SVG：余白や文字サイズの参考（`templates/`）
+
+ppt-master から移植した部分の出典とライセンスは `NOTICE.md` にある。
