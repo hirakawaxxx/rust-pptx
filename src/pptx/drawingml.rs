@@ -889,32 +889,6 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         let cx = self.view_box.to_emu_w(spec.bounds.width).max(1);
         let cy = self.view_box.to_emu_h(spec.bounds.height).max(1);
 
-        let col_count = spec.headers.len();
-        let col_emus: Vec<i64> = if let Some(ref weights) = spec.col_widths {
-            let sum: f64 = weights.iter().sum();
-            let mut out: Vec<i64> = weights
-                .iter()
-                .map(|w| ((w / sum) * (cx as f64)).round() as i64)
-                .collect();
-            let used: i64 = out.iter().sum();
-            if let Some(last) = out.last_mut() {
-                *last = (*last + (cx - used)).max(1);
-            }
-            out
-        } else {
-            let base = (cx / (col_count as i64)).max(1);
-            let mut out = vec![base; col_count];
-            if let Some(last) = out.last_mut() {
-                *last = (cx - base * ((col_count - 1) as i64)).max(1);
-            }
-            out
-        };
-
-        let total_rows = 1 + spec.rows.len();
-        let row_h = (cy / (total_rows as i64)).max(1);
-        let font_sz = (spec.font_size * 0.75 * 100.0).round() as i64;
-        let font_sz_str = font_sz.clamp(600, 7200).to_string();
-
         self.writer
             .write_event(Event::Start(BytesStart::new("p:graphicFrame")))?;
 
@@ -944,124 +918,10 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         ));
         self.writer.write_event(Event::Start(gdata))?;
 
-        self.writer
-            .write_event(Event::Start(BytesStart::new("a:tbl")))?;
-        let mut tbl_pr = BytesStart::new("a:tblPr");
-        tbl_pr.push_attribute(("firstRow", "1"));
-        tbl_pr.push_attribute(("bandRow", "1"));
-        self.writer.write_event(Event::Empty(tbl_pr))?;
-
-        self.writer
-            .write_event(Event::Start(BytesStart::new("a:tblGrid")))?;
-        for w in &col_emus {
-            let mut gc = BytesStart::new("a:gridCol");
-            gc.push_attribute(("w", w.to_string().as_str()));
-            self.writer.write_event(Event::Empty(gc))?;
-        }
-        self.writer
-            .write_event(Event::End(BytesEnd::new("a:tblGrid")))?;
-
-        let all_rows = std::iter::once((true, &spec.headers))
-            .chain(spec.rows.iter().enumerate().map(|(i, r)| (i % 2 == 1, r)));
-
-        for (row_idx, (is_special, cells)) in all_rows.enumerate() {
-            let is_header = row_idx == 0;
-            let bg = if is_header {
-                spec.header_bg.as_str()
-            } else if is_special {
-                spec.alt_row_bg.as_str()
-            } else {
-                spec.row_bg.as_str()
-            };
-            let fg = if is_header {
-                spec.header_text.as_str()
-            } else {
-                spec.text_color.as_str()
-            };
-
-            let mut tr = BytesStart::new("a:tr");
-            tr.push_attribute(("h", row_h.to_string().as_str()));
-            self.writer.write_event(Event::Start(tr))?;
-
-            for cell_text in cells {
-                self.writer
-                    .write_event(Event::Start(BytesStart::new("a:tc")))?;
-
-                self.writer
-                    .write_event(Event::Start(BytesStart::new("a:txBody")))?;
-                self.writer
-                    .write_event(Event::Empty(BytesStart::new("a:bodyPr")))?;
-                self.writer
-                    .write_event(Event::Empty(BytesStart::new("a:lstStyle")))?;
-                self.writer
-                    .write_event(Event::Start(BytesStart::new("a:p")))?;
-                self.writer
-                    .write_event(Event::Start(BytesStart::new("a:r")))?;
-                let mut rpr = BytesStart::new("a:rPr");
-                rpr.push_attribute(("lang", "ja-JP"));
-                rpr.push_attribute(("sz", font_sz_str.as_str()));
-                if is_header {
-                    rpr.push_attribute(("b", "1"));
-                }
-                rpr.push_attribute(("dirty", "0"));
-                self.writer.write_event(Event::Start(rpr))?;
-                self.writer
-                    .write_event(Event::Start(BytesStart::new("a:solidFill")))?;
-                let mut clr = BytesStart::new("a:srgbClr");
-                clr.push_attribute(("val", fg));
-                self.writer.write_event(Event::Empty(clr))?;
-                self.writer
-                    .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
-                self.writer
-                    .write_event(Event::End(BytesEnd::new("a:rPr")))?;
-                self.writer
-                    .write_event(Event::Start(BytesStart::new("a:t")))?;
-                self.writer
-                    .write_event(Event::Text(BytesText::new(cell_text)))?;
-                self.writer.write_event(Event::End(BytesEnd::new("a:t")))?;
-                self.writer.write_event(Event::End(BytesEnd::new("a:r")))?;
-                self.writer.write_event(Event::End(BytesEnd::new("a:p")))?;
-                self.writer
-                    .write_event(Event::End(BytesEnd::new("a:txBody")))?;
-
-                let mut tc_pr = BytesStart::new("a:tcPr");
-                tc_pr.push_attribute(("marL", "91440"));
-                tc_pr.push_attribute(("marR", "91440"));
-                tc_pr.push_attribute(("marT", "45720"));
-                tc_pr.push_attribute(("marB", "45720"));
-                tc_pr.push_attribute(("anchor", "ctr"));
-                self.writer.write_event(Event::Start(tc_pr))?;
-                for edge in ["a:lnL", "a:lnR", "a:lnT", "a:lnB"] {
-                    let mut ln = BytesStart::new(edge);
-                    ln.push_attribute(("w", "12700"));
-                    self.writer.write_event(Event::Start(ln))?;
-                    self.writer
-                        .write_event(Event::Start(BytesStart::new("a:solidFill")))?;
-                    let mut bclr = BytesStart::new("a:srgbClr");
-                    bclr.push_attribute(("val", spec.border_color.as_str()));
-                    self.writer.write_event(Event::Empty(bclr))?;
-                    self.writer
-                        .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
-                    self.writer.write_event(Event::End(BytesEnd::new(edge)))?;
-                }
-                self.writer
-                    .write_event(Event::Start(BytesStart::new("a:solidFill")))?;
-                let mut fclr = BytesStart::new("a:srgbClr");
-                fclr.push_attribute(("val", bg));
-                self.writer.write_event(Event::Empty(fclr))?;
-                self.writer
-                    .write_event(Event::End(BytesEnd::new("a:solidFill")))?;
-                self.writer
-                    .write_event(Event::End(BytesEnd::new("a:tcPr")))?;
-
-                self.writer.write_event(Event::End(BytesEnd::new("a:tc")))?;
-            }
-
-            self.writer.write_event(Event::End(BytesEnd::new("a:tr")))?;
-        }
-
-        self.writer
-            .write_event(Event::End(BytesEnd::new("a:tbl")))?;
+        std::io::Write::write_all(
+            self.writer.get_mut(),
+            super::table::table_xml(&spec, cx, cy).as_bytes(),
+        )?;
         self.writer
             .write_event(Event::End(BytesEnd::new("a:graphicData")))?;
         self.writer

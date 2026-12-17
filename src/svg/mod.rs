@@ -20,7 +20,10 @@ pub use chart::{
     is_chart_marker_group, normalize_hex_color, parse_and_validate_chart_group,
 };
 pub use preview::{RenderedPng, load_system_fontdb, render_svg_to_png};
-pub use table::{TableSpec, is_table_marker_group, parse_and_validate_table_group};
+pub use table::{
+    Border, Borders, Paragraph, Run, StyledParagraph, TableCell, TableSpec, is_table_marker_group,
+    parse_and_validate_table_group,
+};
 pub use validator::{ALLOWED_ELEMENTS, ValidationError, ValidationReport, ViewBox, validate_svg};
 
 /// Builds `usvg::Resolvers` that never loads remote files: it resolves `data:` URIs and, only

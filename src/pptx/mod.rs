@@ -2,6 +2,7 @@ pub mod chart;
 pub mod drawingml;
 pub mod import_kit;
 pub mod roundtrip;
+pub mod table;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
