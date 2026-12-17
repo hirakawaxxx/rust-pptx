@@ -18,6 +18,7 @@ use super::chart::{EmbeddedChart, NS_CHART, build_chart_assets};
 use super::{
     NS_DOC_RELS, NS_DRAWINGML, NS_PRESENTATIONML, SLIDE_HEIGHT_16_9_EMU, SLIDE_WIDTH_16_9_EMU,
 };
+use crate::svg::effect::{Effect, EffectKind, parse_filter};
 use crate::svg::stroke::{
     Dash, LineEnd, collect_line_ends, local_url_id, parse_dasharray, parse_miterlimit,
 };
@@ -210,6 +211,8 @@ struct StyleState {
     /// `marker-start` / `marker-end` ids; set only by the element's own attributes.
     marker_start: Option<String>,
     marker_end: Option<String>,
+    /// Native shadow/glow from the element's own `filter` (not inherited).
+    effect: Option<Effect>,
     opacity: f64,
     font_family: String,
     font_size: f64,
@@ -232,6 +235,7 @@ impl Default for StyleState {
             stroke_miterlimit: None,
             marker_start: None,
             marker_end: None,
+            effect: None,
             opacity: 1.0,
             font_family: "Calibri".to_string(),
             font_size: 16.0,
@@ -269,6 +273,7 @@ impl StyleState {
         let mut next = self.clone();
         next.marker_start = None;
         next.marker_end = None;
+        next.effect = None;
 
         if let Some(style_attr) = node.attribute("style") {
             for decl in style_attr.split(';') {
@@ -771,7 +776,8 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             return Ok(());
         }
 
-        let style = parent_style.apply_node(node);
+        let mut style = parent_style.apply_node(node);
+        style.effect = self.filter_effect(node);
         let transform = parent_transform.multiply(parse_transform_attr(node));
 
         match tag {
@@ -815,7 +821,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             "polyline" => self.emit_poly(node, &style, transform, false)?,
             "path" => self.emit_path(node, &style, transform)?,
             "text" => self.emit_text(node, &style, transform)?,
-            "image" => self.emit_image(node, transform)?,
+            "image" => self.emit_image(node, style.effect, transform)?,
             _ => {}
         }
 
@@ -1471,7 +1477,8 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             )?;
         }
 
-        for (idx, (sx, sy, text, span_style)) in positioned_spans.into_iter().enumerate() {
+        for (idx, (sx, sy, text, mut span_style)) in positioned_spans.into_iter().enumerate() {
+            span_style.effect = style.effect;
             let span_name = format!("{base_name}_span{}", idx + 1);
             let single = vec![vec![(text, span_style.clone())]];
             self.write_text_box(&span_name, sx, sy, &span_style, &single, transform, None)?;
@@ -1623,6 +1630,9 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 if let Some(fill) = run_style.effective_fill() {
                     self.write_solid_fill(fill)?;
                 }
+                if let Some(effect) = style.effect {
+                    self.write_effect(effect, scale)?;
+                }
 
                 let mut latin = BytesStart::new("a:latin");
                 latin.push_attribute(("typeface", run_style.font_family.as_str()));
@@ -1652,7 +1662,12 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         Ok(())
     }
 
-    fn emit_image(&mut self, node: Node<'_, '_>, transform: Affine2D) -> Result<()> {
+    fn emit_image(
+        &mut self,
+        node: Node<'_, '_>,
+        effect: Option<Effect>,
+        transform: Affine2D,
+    ) -> Result<()> {
         let Some(href) = find_href_attr(node) else {
             return Ok(());
         };
@@ -1850,6 +1865,9 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                     self.view_box.to_emu_h(height).max(1),
                 ),
             )?,
+        }
+        if let Some(effect) = effect {
+            self.write_effect(effect, transform.avg_scale())?;
         }
         self.writer
             .write_event(Event::End(BytesEnd::new("p:spPr")))?;
@@ -2299,7 +2317,64 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 .write_event(Event::Empty(BytesStart::new("a:noFill")))?;
             self.writer.write_event(Event::End(BytesEnd::new("a:ln")))?;
         }
+        if let Some(effect) = style.effect {
+            self.write_effect(effect, stroke_scale)?;
+        }
 
+        Ok(())
+    }
+
+    /// The `filter` of `node`, or for an `<image>` that of a parent `<g>` holding only it.
+    fn filter_effect(&self, node: Node<'_, '_>) -> Option<Effect> {
+        let owner = if node.attribute("filter").is_none() && node.has_tag_name("image") {
+            node.parent_element()
+                .filter(|p| p.has_tag_name("g") && crate::svg::effect::is_filter_target(*p))?
+        } else {
+            node
+        };
+        let id = local_url_id(owner.attribute("filter")?)?;
+        parse_filter(*self.id_map.get(id)?).ok()
+    }
+
+    /// `<a:effectLst>` with one outer shadow or glow; `scale` maps SVG units through transforms.
+    fn write_effect(&mut self, effect: Effect, scale: f64) -> Result<()> {
+        let emu = |v: f64| {
+            ((v * scale * self.view_box.scale_x()).round() as i64)
+                .max(0)
+                .to_string()
+        };
+        self.writer
+            .write_event(Event::Start(BytesStart::new("a:effectLst")))?;
+        let tag = match effect.kind {
+            EffectKind::Glow { rad } => {
+                let mut glow = BytesStart::new("a:glow");
+                glow.push_attribute(("rad", emu(rad).as_str()));
+                self.writer.write_event(Event::Start(glow))?;
+                "a:glow"
+            }
+            EffectKind::Shadow { blur, dist, dir } => {
+                let mut shdw = BytesStart::new("a:outerShdw");
+                // SVG stdDeviation is about half the visible blur extent.
+                shdw.push_attribute(("blurRad", emu(blur * 2.0).as_str()));
+                shdw.push_attribute(("dist", emu(dist).as_str()));
+                let dir = ((dir * 60000.0).round() as i64 % 21_600_000).to_string();
+                shdw.push_attribute(("dir", dir.as_str()));
+                shdw.push_attribute(("algn", "ctr"));
+                shdw.push_attribute(("rotWithShape", "0"));
+                self.writer.write_event(Event::Start(shdw))?;
+                "a:outerShdw"
+            }
+        };
+        let (r, g, b) = effect.color;
+        self.write_srgb(Rgba {
+            r,
+            g,
+            b,
+            a: effect.alpha.clamp(0.0, 1.0),
+        })?;
+        self.writer.write_event(Event::End(BytesEnd::new(tag)))?;
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:effectLst")))?;
         Ok(())
     }
 
