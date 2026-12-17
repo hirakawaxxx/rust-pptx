@@ -1,4 +1,5 @@
 pub mod chart;
+pub mod preset;
 pub mod preview;
 mod slop;
 pub mod stroke;

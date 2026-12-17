@@ -212,7 +212,8 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
     }
 }
 
-/// Checks `marker-start` / `marker-end` against the native line-end contract and validates
+/// Checks `data-pptx-preset` shapes, `marker-start` / `marker-end` against the native line-end
+/// contract, and validates
 /// `stroke-dasharray` / `stroke-miterlimit` values (svg-contract.md §5.1).
 fn validate_strokes(svg: &str, errors: &mut Vec<ValidationError>) {
     use super::stroke::{local_url_id, parse_dasharray, parse_miterlimit, resolve_line_end};
@@ -221,6 +222,11 @@ fn validate_strokes(svg: &str, errors: &mut Vec<ValidationError>) {
     };
     for node in doc.descendants().filter(|n| n.is_element()) {
         let tag = node.tag_name().name();
+        if super::preset::preset_name(node).is_some()
+            && let Err(msg) = super::preset::validate_preset_element(node)
+        {
+            errors.push(ValidationError::new("invalid_preset", msg, Some(tag)));
+        }
         let mut declared: Vec<(&str, String)> = node
             .attributes()
             .map(|a| (a.name(), a.value().to_string()))
@@ -252,7 +258,9 @@ fn validate_strokes(svg: &str, errors: &mut Vec<ValidationError>) {
                     ));
                 }
                 "marker-start" | "marker-end" if !value.eq_ignore_ascii_case("none") => {
-                    if !matches!(tag, "line" | "path" | "polyline") {
+                    if !matches!(tag, "line" | "path" | "polyline")
+                        && super::preset::preset_name(node).is_none()
+                    {
                         errors.push(ValidationError::new(
                             "invalid_marker",
                             format!("{name} is allowed only on <line>, <path> or <polyline>, not <{tag}>"),
@@ -873,5 +881,24 @@ mod tests {
                 .iter()
                 .any(|w| w.code == "marker_color_mismatch")
         );
+    }
+
+    #[test]
+    fn validates_preset_shapes() {
+        let ok = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect data-pptx-preset="chevron" x="0" y="0" width="100" height="50" fill="#2563EB" data-pptx-adj="adj=30%"/></svg>"##;
+        assert!(validate_svg(ok).valid);
+        for bad in [
+            r#"data-pptx-preset="blob" x="0" y="0" width="10" height="10""#,
+            r#"data-pptx-preset="chevron" x="0" y="0" width="10" height="10" data-pptx-adj="adj7=1""#,
+            r##"data-pptx-preset="bentConnector3" x="0" y="0" width="10" height="10" fill="#000000""##,
+        ] {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect {bad}/></svg>"##
+            );
+            assert!(
+                error_codes(&svg).contains(&"invalid_preset".to_string()),
+                "{bad}"
+            );
+        }
     }
 }

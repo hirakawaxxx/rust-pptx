@@ -32,6 +32,7 @@ pub fn render_svg_to_png(
     }
 
     let expanded_svg = crate::assets::icons::inject_referenced_icons(svg);
+    let expanded_svg = super::preset::expand_presets(&expanded_svg);
     let usvg_options = Options::default();
     let font_resolver = FontdbResolver::new(move || fontdb);
     let resolvers = super::safe_usvg_resolvers(&font_resolver, allowed_base_dir);
