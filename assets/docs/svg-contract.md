@@ -21,10 +21,11 @@
 | グラデーション・定義 | `linearGradient`, `radialGradient`, `stop`, `use` | `fill="url(#id)"` を `<a:gradFill>`、`<use href="#id">` を対象要素展開へ変換 |
 | Office プリセット図形 | `rect` / `g` に `data-pptx-preset` | 187 種の `<a:prstGeom>`（調整値付き、コネクタは `p:cxnSp`）へ変換（§5.2） |
 | 画像の切り抜き | `clipPath` | `<image clip-path>` を図形で切り抜いた画像（`ellipse` / `roundRect` / プリセット / 自由図形のピクチャ）へ変換（§5.3） |
+| 影・グロー | `filter` と `feDropShadow` ほか | 図形・画像・テキスト・プリセットの `filter` を `<a:outerShdw>` / `<a:glow>` へ変換（§5.4） |
 | 線端マーカー | `marker` | `marker-start` / `marker-end` を `<a:headEnd>` / `<a:tailEnd>` へ変換（§5.1） |
 
 ## 4. 禁止事項
-- 許可リスト外の要素: `foreignObject`, `script`, `style`, `filter`, `fe*`, `animate*`, `mask`, `pattern`, `switch`, `iframe` 等。
+- 許可リスト外の要素: `foreignObject`, `script`, `style`, §5.4 以外の `fe*`（`feTurbulence` など）, `animate*`, `mask`, `pattern`, `switch`, `iframe` 等。
 - イベントハンドラ属性: `onclick`, `onload` など `on` で始まる属性全般。
 - `javascript:` スキームを含む `href` / `xlink:href`。
 
@@ -80,3 +81,17 @@ PowerPoint の 187 種のプリセット図形（`ST_ShapeType`）を、調整�
 - 画像は切り抜き形状の外接矩形にトリミング（`a:srcRect`）され、形状はピクチャの図形になります。円・楕円は `ellipse`、縦横の角丸が等しい `rect` は `roundRect`、角丸なしは `rect`、それ以外は自由図形（`a:custGeom`）です。PowerPoint の「図形に合わせてトリミング」と同じ構造なので、後から図形を差し替えられます。
 - プリセット図形でも切り抜けます: `<clipPath id="hex" data-pptx-preset="hexagon" data-pptx-frame="x y w h" data-pptx-adj="..."/>`（§5.2）。プレビュー用の `<path>` は保存時に自動で入ります。
 - 切り抜き形状が画像からはみ出す場合は、画像の範囲で切った自由図形になります。画像と重ならない切り抜きはエラーです。
+
+### 5.4 影とグロー（`filter`）
+`filter="url(#id)"` は直接属性として、図形（`rect` / `circle` / `ellipse` / `line` / `polyline` / `polygon` / `path`）、`<image>`、`<text>`、プリセット図形（§5.2）に付けられます。切り抜いた画像（§5.3）は `clip-path` と同じ要素には付けず、その画像だけを入れた `<g filter>` に付けてください。1 つの `<filter>` が 1 つの効果になります。
+
+```xml
+<filter id="card"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.35"/></filter>
+<filter id="glow"><feGaussianBlur in="SourceAlpha" stdDeviation="10" result="b"/>
+  <feFlood flood-color="#38BDF8" flood-opacity="0.9"/><feComposite operator="in" in2="b"/>
+  <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+```
+
+- ずらし量（`dx` / `dy`）があれば外側の影 `a:outerShdw`（`blurRad` = `stdDeviation`×2、`dist` = ずらし量、`dir` = 向き）、なければ光彩 `a:glow`（`rad` = `stdDeviation`）です。
+- 使える要素は `feDropShadow`、`feGaussianBlur`、`feOffset`、`feFlood`、`feComposite`、`feMerge`、`feMergeNode`、`feComponentTransfer`、`feFuncA`（`type="linear"` の `slope` のみ）です。ぼかしは 1 つだけにしてください。色と不透明度は `flood-color` / `flood-opacity`（と `slope`）から取ります。
+- 見た目は近似です。PowerPoint の影はぼかしの付き方が SVG と少し異なります。テキストの影は文字ごとの効果（`a:rPr` の `a:effectLst`）として出力します。

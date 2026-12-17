@@ -33,6 +33,16 @@ pub const ALLOWED_ELEMENTS: &[&str] = &[
     "metadata",
     "marker",
     "clipPath",
+    "filter",
+    "feDropShadow",
+    "feGaussianBlur",
+    "feOffset",
+    "feFlood",
+    "feComposite",
+    "feMerge",
+    "feMergeNode",
+    "feComponentTransfer",
+    "feFuncA",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -157,6 +167,7 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
         validate_chart_markers(svg, &mut errors);
         validate_strokes(svg, &mut errors);
         validate_clip_paths(svg, &mut errors);
+        validate_filters(svg, &mut errors);
     }
 
     if errors.is_empty()
@@ -374,6 +385,55 @@ fn validate_clip_paths(svg: &str, errors: &mut Vec<ValidationError>) {
                     "clipPath",
                 );
             }
+        }
+    }
+}
+
+/// `filter` maps to one native shadow or glow on a shape, image, text or preset (§5.4).
+fn validate_filters(svg: &str, errors: &mut Vec<ValidationError>) {
+    let Ok(doc) = Document::parse(svg) else {
+        return;
+    };
+    let mut err = |msg: String, tag: &str| {
+        errors.push(ValidationError::new("invalid_filter", msg, Some(tag)));
+    };
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let tag = node.tag_name().name();
+        if node
+            .attribute("style")
+            .is_some_and(|s| s.contains("filter"))
+        {
+            err(format!("<{tag}> filter must be a direct attribute"), tag);
+        }
+        if tag == "filter" {
+            if let Err(msg) = super::effect::parse_filter(node) {
+                err(msg, tag);
+            }
+            continue;
+        }
+        let Some(raw) = node.attribute("filter").filter(|v| v.trim() != "none") else {
+            continue;
+        };
+        if !super::effect::is_filter_target(node) {
+            err(
+                format!(
+                    "filter is not supported on <{tag}>; put it on the shape, image or text itself"
+                ),
+                tag,
+            );
+        } else if node.attribute("clip-path").is_some() {
+            err(
+                "a clipped <image> takes its filter on a parent <g> holding only that image".into(),
+                tag,
+            );
+        } else if !super::stroke::local_url_id(raw).is_some_and(|id| {
+            doc.descendants()
+                .any(|n| n.has_tag_name("filter") && n.attribute("id") == Some(id))
+        }) {
+            err(
+                format!("filter={raw:?} must reference a local <filter> as url(#id)"),
+                tag,
+            );
         }
     }
 }
@@ -769,7 +829,7 @@ mod tests {
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
               <foreignObject x="0" y="0" width="100" height="100"/>
               <script>alert(1)</script>
-              <filter id="f1"><feGaussianBlur stdDeviation="5"/></filter>
+              <filter id="f1"><feTurbulence baseFrequency="0.1"/></filter>
             </svg>
         "#;
 
@@ -783,10 +843,7 @@ mod tests {
             .filter(|e| e.code == "disallowed_element")
             .filter_map(|e| e.element.as_deref())
             .collect();
-        assert_eq!(
-            rejected,
-            vec!["foreignObject", "script", "filter", "feGaussianBlur"]
-        );
+        assert_eq!(rejected, vec!["foreignObject", "script", "feTurbulence"]);
     }
 
     #[test]
@@ -1000,6 +1057,33 @@ mod tests {
             assert!(
                 error_codes(&svg).contains(&"invalid_preset".to_string()),
                 "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_native_filters() {
+        let defs = r##"<defs>
+            <filter id="sh"><feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.3"/></filter>
+          </defs>"##;
+        let svg = |body: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">{defs}{body}</svg>"#
+            )
+        };
+        let ok = validate_svg(&svg(
+            r##"<rect width="10" height="10" filter="url(#sh)"/><text x="0" y="20" filter="url(#sh)">A</text>"##,
+        ));
+        assert!(ok.valid, "{:?}", ok.errors);
+        for body in [
+            r#"<filter id="bad"><feOffset dx="2"/></filter>"#,
+            r#"<g filter="url(#sh)"><rect width="1" height="1"/><rect width="1" height="1"/></g>"#,
+            r#"<rect width="10" height="10" style="filter:url(#sh)"/>"#,
+            r#"<rect width="10" height="10" filter="url(#nope)"/>"#,
+        ] {
+            assert!(
+                error_codes(&svg(body)).contains(&"invalid_filter".to_string()),
+                "{body}"
             );
         }
     }
