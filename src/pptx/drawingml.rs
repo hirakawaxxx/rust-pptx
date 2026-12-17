@@ -18,6 +18,9 @@ use super::chart::{EmbeddedChart, NS_CHART, build_chart_assets};
 use super::{
     NS_DOC_RELS, NS_DRAWINGML, NS_PRESENTATIONML, SLIDE_HEIGHT_16_9_EMU, SLIDE_WIDTH_16_9_EMU,
 };
+use crate::svg::stroke::{
+    Dash, LineEnd, collect_line_ends, local_url_id, parse_dasharray, parse_miterlimit,
+};
 
 /// Image binary extracted from an SVG `<image>` element to embed under `ppt/media/`.
 #[derive(Debug, Clone)]
@@ -203,6 +206,10 @@ struct StyleState {
     stroke_dasharray: Option<String>,
     stroke_linecap: Option<String>,
     stroke_linejoin: Option<String>,
+    stroke_miterlimit: Option<String>,
+    /// `marker-start` / `marker-end` ids; set only by the element's own attributes.
+    marker_start: Option<String>,
+    marker_end: Option<String>,
     opacity: f64,
     font_family: String,
     font_size: f64,
@@ -222,6 +229,9 @@ impl Default for StyleState {
             stroke_dasharray: None,
             stroke_linecap: None,
             stroke_linejoin: None,
+            stroke_miterlimit: None,
+            marker_start: None,
+            marker_end: None,
             opacity: 1.0,
             font_family: "Calibri".to_string(),
             font_size: 16.0,
@@ -257,6 +267,8 @@ impl StyleState {
 
     fn apply_node(&self, node: Node<'_, '_>) -> Self {
         let mut next = self.clone();
+        next.marker_start = None;
+        next.marker_end = None;
 
         if let Some(style_attr) = node.attribute("style") {
             for decl in style_attr.split(';') {
@@ -315,6 +327,9 @@ impl StyleState {
             }
             "stroke-linecap" => self.stroke_linecap = Some(value.to_string()),
             "stroke-linejoin" => self.stroke_linejoin = Some(value.to_string()),
+            "stroke-miterlimit" => self.stroke_miterlimit = Some(value.to_string()),
+            "marker-start" => self.marker_start = local_url_id(value).map(str::to_string),
+            "marker-end" => self.marker_end = local_url_id(value).map(str::to_string),
             "opacity" => {
                 if let Ok(v) = value.parse::<f64>() {
                     self.opacity = (self.opacity * v.clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -371,6 +386,7 @@ struct SlideBuilder<'a, 'b, 'c> {
     next_shape_id: u32,
     slide_index: usize,
     gradients: HashMap<String, GradientDef>,
+    line_ends: HashMap<String, LineEnd>,
     images: Vec<EmbeddedImage>,
     hyperlinks: Vec<ExternalHyperlink>,
     charts: Vec<EmbeddedChart>,
@@ -449,6 +465,7 @@ pub fn svg_to_slide(
         next_shape_id: 2,
         slide_index,
         gradients,
+        line_ends: collect_line_ends(root),
         images: Vec::new(),
         hyperlinks: Vec::new(),
         charts: Vec::new(),
@@ -532,6 +549,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 | "linearGradient"
                 | "radialGradient"
                 | "clipPath"
+                | "marker"
         ) {
             return Ok(());
         }
@@ -1819,19 +1837,61 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             self.writer.write_event(Event::Start(ln))?;
             self.write_solid_fill(stroke)?;
 
-            if style.stroke_dasharray.is_some() {
-                let mut dash = BytesStart::new("a:prstDash");
-                dash.push_attribute(("val", "dash"));
-                self.writer.write_event(Event::Empty(dash))?;
+            match style
+                .stroke_dasharray
+                .as_deref()
+                .and_then(|raw| parse_dasharray(raw, style.stroke_width).ok().flatten())
+            {
+                Some(Dash::Preset(val)) => {
+                    let mut dash = BytesStart::new("a:prstDash");
+                    dash.push_attribute(("val", val));
+                    self.writer.write_event(Event::Empty(dash))?;
+                }
+                Some(Dash::Custom(pairs)) => {
+                    self.writer
+                        .write_event(Event::Start(BytesStart::new("a:custDash")))?;
+                    for (d, sp) in pairs {
+                        let mut ds = BytesStart::new("a:ds");
+                        ds.push_attribute(("d", d.to_string().as_str()));
+                        ds.push_attribute(("sp", sp.to_string().as_str()));
+                        self.writer.write_event(Event::Empty(ds))?;
+                    }
+                    self.writer
+                        .write_event(Event::End(BytesEnd::new("a:custDash")))?;
+                }
+                None => {}
             }
-            if let Some(join) = style.stroke_linejoin.as_deref() {
-                let tag = match join {
-                    "round" => "a:round",
-                    "bevel" => "a:bevel",
-                    _ => "a:miter",
+            let miter_lim = style
+                .stroke_miterlimit
+                .as_deref()
+                .and_then(|raw| parse_miterlimit(raw).ok());
+            match (style.stroke_linejoin.as_deref(), miter_lim) {
+                (Some("round"), _) => self
+                    .writer
+                    .write_event(Event::Empty(BytesStart::new("a:round")))?,
+                (Some("bevel"), _) => self
+                    .writer
+                    .write_event(Event::Empty(BytesStart::new("a:bevel")))?,
+                (Some(_), lim) | (None, lim @ Some(_)) => {
+                    let mut miter = BytesStart::new("a:miter");
+                    miter.push_attribute(("lim", lim.unwrap_or(800_000).to_string().as_str()));
+                    self.writer.write_event(Event::Empty(miter))?;
+                }
+                (None, None) => {}
+            }
+            for (tag, id) in [
+                ("a:headEnd", style.marker_start.as_deref()),
+                ("a:tailEnd", style.marker_end.as_deref()),
+            ] {
+                let Some(line_end) = id.and_then(|id| self.line_ends.get(id)) else {
+                    continue;
                 };
-                self.writer
-                    .write_event(Event::Empty(BytesStart::new(tag)))?;
+                let (w, len) = line_end.size_buckets(style.stroke_width);
+                let mut el = BytesStart::new(tag);
+                el.push_attribute(("type", line_end.kind));
+                el.push_attribute(("w", w));
+                el.push_attribute(("len", len));
+                self.writer.write_event(Event::Empty(el))?;
             }
 
             self.writer.write_event(Event::End(BytesEnd::new("a:ln")))?;
@@ -2743,7 +2803,39 @@ mod tests {
         assert!(xml.contains(r#"val="0F172A""#));
         assert!(xml.contains(r#"val="38BDF8""#));
         assert!(xml.contains(r#"val="80000""#));
-        assert!(xml.contains(r#"val="dash""#));
+        // 6,4 is not a preset pattern: it becomes a custom dash relative to the 2px width.
+        assert!(xml.contains(r#"<a:custDash><a:ds d="300000" sp="200000"/></a:custDash>"#));
+    }
+
+    #[test]
+    fn converts_line_end_markers_dash_presets_and_miter_limit() {
+        let svg = r##"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <defs>
+                <marker id="tri" orient="auto-start-reverse" markerWidth="4" markerHeight="4"><polygon points="0,0 10,5 0,10" fill="#334155"/></marker>
+                <marker id="open" orient="auto" markerWidth="3" markerHeight="3"><path d="M0 0 L10 5 L0 10" fill="none" stroke="#334155"/></marker>
+                <marker id="dot" orient="auto" markerWidth="2" markerHeight="2"><circle cx="5" cy="5" r="5" fill="#334155"/></marker>
+                <marker id="dia" orient="auto" markerWidth="4" markerHeight="2"><polygon points="0,5 5,0 10,5 5,10" fill="#334155"/></marker>
+                <marker id="stl" orient="auto"><polygon points="0,0 10,5 0,10 3,5" fill="#334155"/></marker>
+              </defs>
+              <g stroke="#334155" stroke-width="2" fill="none">
+                <line id="a" x1="100" y1="100" x2="400" y2="100" marker-start="url(#tri)" marker-end="url(#open)"/>
+                <path id="b" d="M100 200 L400 260" marker-end="url(#dot)" stroke-dasharray="16 6 2 6" stroke-linejoin="miter" stroke-miterlimit="4"/>
+                <polyline id="c" points="100,300 200,350 300,300" marker-start="url(#dia)" marker-end="url(#stl)" stroke-dasharray="2,2,6,2"/>
+                <line id="plain" x1="100" y1="400" x2="400" y2="400"/>
+              </g>
+            </svg>
+        "##;
+        assert!(crate::svg::validate_svg(svg).valid);
+        let xml =
+            String::from_utf8(svg_to_slide(svg, 1, None, false, &mut 1).unwrap().xml).unwrap();
+
+        assert!(xml.contains(r#"<a:headEnd type="triangle" w="lg" len="lg"/><a:tailEnd type="arrow" w="med" len="med"/>"#));
+        assert!(xml.contains(r#"<a:prstDash val="lgDashDot"/><a:miter lim="400000"/><a:tailEnd type="oval" w="sm" len="sm"/>"#));
+        assert!(xml.contains(r#"<a:custDash><a:ds d="100000" sp="100000"/><a:ds d="300000" sp="100000"/></a:custDash><a:headEnd type="diamond" w="sm" len="lg"/><a:tailEnd type="stealth" w="med" len="med"/>"#));
+        // Markers are not inherited: only the three marked shapes get line ends.
+        assert_eq!(xml.matches("<a:headEnd").count(), 2);
+        assert_eq!(xml.matches("<a:tailEnd").count(), 3);
     }
 
     #[test]

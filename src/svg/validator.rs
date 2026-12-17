@@ -31,6 +31,7 @@ pub const ALLOWED_ELEMENTS: &[&str] = &[
     "stop",
     "use",
     "metadata",
+    "marker",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -153,6 +154,7 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
 
     if errors.is_empty() {
         validate_chart_markers(svg, &mut errors);
+        validate_strokes(svg, &mut errors);
     }
 
     if errors.is_empty()
@@ -206,6 +208,86 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
                 msg,
                 Some("g"),
             ));
+        }
+    }
+}
+
+/// Checks `marker-start` / `marker-end` against the native line-end contract and validates
+/// `stroke-dasharray` / `stroke-miterlimit` values (svg-contract.md §5.1).
+fn validate_strokes(svg: &str, errors: &mut Vec<ValidationError>) {
+    use super::stroke::{local_url_id, parse_dasharray, parse_miterlimit, resolve_line_end};
+    let Ok(doc) = Document::parse(svg) else {
+        return;
+    };
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let tag = node.tag_name().name();
+        let mut declared: Vec<(&str, String)> = node
+            .attributes()
+            .map(|a| (a.name(), a.value().to_string()))
+            .collect();
+        if let Some(style) = node.attribute("style") {
+            for decl in style.split(';') {
+                if let Some((k, v)) = decl.split_once(':') {
+                    let k = k.trim();
+                    if matches!(k, "marker-start" | "marker-end" | "marker") {
+                        errors.push(ValidationError::new(
+                            "invalid_marker",
+                            format!("<{tag}> {k} must be a direct attribute, not inline style"),
+                            Some(tag),
+                        ));
+                    } else if matches!(k, "stroke-dasharray" | "stroke-miterlimit") {
+                        declared.push((k, v.trim().to_string()));
+                    }
+                }
+            }
+        }
+        for (name, value) in declared {
+            let value = value.trim();
+            match name {
+                "marker" | "marker-mid" if !value.eq_ignore_ascii_case("none") => {
+                    errors.push(ValidationError::new(
+                        "invalid_marker",
+                        format!("<{tag}> {name} has no DrawingML equivalent; use marker-start / marker-end"),
+                        Some(tag),
+                    ));
+                }
+                "marker-start" | "marker-end" if !value.eq_ignore_ascii_case("none") => {
+                    if !matches!(tag, "line" | "path" | "polyline") {
+                        errors.push(ValidationError::new(
+                            "invalid_marker",
+                            format!("{name} is allowed only on <line>, <path> or <polyline>, not <{tag}>"),
+                            Some(tag),
+                        ));
+                        continue;
+                    }
+                    let marker = local_url_id(value).and_then(|id| {
+                        doc.descendants()
+                            .find(|n| n.has_tag_name("marker") && n.attribute("id") == Some(id))
+                    });
+                    let Some(marker) = marker else {
+                        errors.push(ValidationError::new(
+                            "invalid_marker",
+                            format!("<{tag}> {name}={value:?} must reference a local <marker> as url(#id)"),
+                            Some(tag),
+                        ));
+                        continue;
+                    };
+                    if let Err(msg) = resolve_line_end(marker, name) {
+                        errors.push(ValidationError::new("invalid_marker", msg, Some("marker")));
+                    }
+                }
+                "stroke-dasharray" => {
+                    if let Err(msg) = parse_dasharray(value, 1.0) {
+                        errors.push(ValidationError::new("invalid_stroke", msg, Some(tag)));
+                    }
+                }
+                "stroke-miterlimit" => {
+                    if let Err(msg) = parse_miterlimit(value) {
+                        errors.push(ValidationError::new("invalid_stroke", msg, Some(tag)));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -351,8 +433,41 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
         }
     }
 
+    collect_marker_color_warnings(&doc, &mut warnings);
     super::slop::collect_slop_warnings(&doc, vb, &mut warnings);
     warnings
+}
+
+/// DrawingML line ends take the line's color, so a marker painted differently will change color.
+fn collect_marker_color_warnings(doc: &Document<'_>, warnings: &mut Vec<ValidationError>) {
+    use super::stroke::{classify_marker_shape, local_url_id, marker_paint};
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let stroke = node
+            .ancestors()
+            .find_map(|a| a.attribute("stroke"))
+            .and_then(parse_rgb);
+        for name in ["marker-start", "marker-end"] {
+            let Some(marker) = node.attribute(name).and_then(local_url_id).and_then(|id| {
+                doc.descendants()
+                    .find(|n| n.has_tag_name("marker") && n.attribute("id") == Some(id))
+            }) else {
+                continue;
+            };
+            let Some(kind) = classify_marker_shape(marker) else {
+                continue;
+            };
+            let paint = marker_paint(marker, kind).and_then(parse_rgb);
+            if paint.is_some() && paint != stroke {
+                warnings.push(ValidationError::new(
+                    "marker_color_mismatch",
+                    format!(
+                        "{name} marker color differs from the line stroke; PowerPoint draws line ends in the line color"
+                    ),
+                    Some(node.tag_name().name()),
+                ));
+            }
+        }
+    }
 }
 
 fn collect_text_lines(node: roxmltree::Node<'_, '_>) -> Vec<String> {
@@ -677,5 +792,86 @@ mod tests {
         assert!(codes.contains(&"small_font_size"));
         assert!(codes.contains(&"low_contrast"));
         assert!(codes.contains(&"text_overlap"));
+    }
+
+    const ARROW_DEFS: &str = r##"<defs>
+        <marker id="tri" orient="auto-start-reverse" markerWidth="4" markerHeight="4" refX="5" refY="5" viewBox="0 0 10 10"><polygon points="0,0 10,5 0,10" fill="#334155"/></marker>
+        <marker id="open" orient="auto" markerWidth="3" markerHeight="3" viewBox="0 0 10 10"><path d="M0 0 L10 5 L0 10" fill="none" stroke="#334155"/></marker>
+        <marker id="dot" orient="auto" markerWidth="2" markerHeight="2"><circle cx="5" cy="5" r="5" fill="#334155"/></marker>
+        <marker id="back" orient="auto" markerWidth="4" markerHeight="4"><polygon points="0,0 10,5 0,10" fill="#334155"/></marker>
+      </defs>"##;
+
+    fn svg_with(body: &str) -> String {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">{ARROW_DEFS}{body}</svg>"##
+        )
+    }
+
+    fn error_codes(svg: &str) -> Vec<String> {
+        validate_svg(svg)
+            .errors
+            .into_iter()
+            .map(|e| e.code)
+            .collect()
+    }
+
+    #[test]
+    fn accepts_native_line_end_markers_and_dash_presets() {
+        let svg = svg_with(
+            r##"<line x1="100" y1="100" x2="400" y2="100" stroke="#334155" stroke-width="2" marker-start="url(#tri)" marker-end="url(#open)"/>
+               <path d="M100 200 L400 260" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#dot)" stroke-dasharray="8,4,2,4" stroke-linejoin="miter" stroke-miterlimit="4"/>"##,
+        );
+        let report = validate_svg(&svg);
+        assert!(report.valid, "{:?}", report.errors);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|w| w.code != "marker_color_mismatch")
+        );
+    }
+
+    #[test]
+    fn rejects_markers_outside_the_native_contract() {
+        // A left-facing tip at the start under orient="auto" points inward in PowerPoint.
+        let inward = svg_with(
+            r##"<line x1="100" y1="100" x2="400" y2="100" stroke="#334155" marker-start="url(#back)"/>"##,
+        );
+        assert!(error_codes(&inward).contains(&"invalid_marker".to_string()));
+
+        let on_rect = svg_with(
+            r##"<rect x="0" y="0" width="10" height="10" stroke="#334155" marker-end="url(#tri)"/>"##,
+        );
+        assert!(error_codes(&on_rect).contains(&"invalid_marker".to_string()));
+
+        let missing = svg_with(
+            r##"<line x1="0" y1="0" x2="10" y2="0" stroke="#334155" marker-end="url(#nope)"/>"##,
+        );
+        assert!(error_codes(&missing).contains(&"invalid_marker".to_string()));
+
+        let unmappable = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+            <defs><marker id="sq" orient="auto"><rect width="10" height="10"/></marker></defs>
+            <line x1="0" y1="0" x2="10" y2="0" stroke="#000000" marker-end="url(#sq)"/></svg>"##;
+        assert!(error_codes(unmappable).contains(&"invalid_marker".to_string()));
+
+        let bad_dash = svg_with(
+            r##"<line x1="0" y1="0" x2="10" y2="0" stroke="#334155" stroke-dasharray="4 -1"/>"##,
+        );
+        assert!(error_codes(&bad_dash).contains(&"invalid_stroke".to_string()));
+    }
+
+    #[test]
+    fn warns_when_marker_color_differs_from_line() {
+        let svg = svg_with(
+            r##"<line x1="100" y1="100" x2="400" y2="100" stroke="#DC2626" marker-end="url(#tri)"/>"##,
+        );
+        let report = validate_svg(&svg);
+        assert!(report.valid);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.code == "marker_color_mismatch")
+        );
     }
 }
