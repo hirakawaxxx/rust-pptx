@@ -260,7 +260,8 @@ async fn upsert_slide(
     AxumPath((project_id, page_index)): AxumPath<(String, i64)>,
     Json(payload): Json<UpsertSlidePayload>,
 ) -> ApiResult {
-    let report = validate_svg(&payload.svg_content);
+    let svg_content = crate::svg::preset::expand_presets(&payload.svg_content).into_owned();
+    let report = validate_svg(&svg_content);
     let validation_errors_json = report.errors_json().map_err(ApiError::internal)?;
 
     let saved = lock_store(&state)?
@@ -270,7 +271,7 @@ async fn upsert_slide(
             title: payload.title,
             page_rhythm: payload.page_rhythm,
             layout_id: None,
-            svg_content: payload.svg_content,
+            svg_content,
             speaker_notes: payload.speaker_notes,
             validation_status: report.status(),
             validation_errors_json,

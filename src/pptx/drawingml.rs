@@ -410,6 +410,7 @@ pub fn svg_to_slide(
     next_chart_index: &mut usize,
 ) -> Result<ConvertedSlide> {
     let expanded_svg = crate::assets::icons::inject_referenced_icons(svg);
+    let expanded_svg = crate::svg::preset::expand_presets(&expanded_svg);
     let doc = Document::parse(&expanded_svg).context("failed to parse SVG XML")?;
     let root = doc.root_element();
     if root.tag_name().name() != "svg" {
@@ -564,6 +565,9 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             "g" if crate::svg::is_table_marker_group(node) => {
                 self.emit_native_table(node)?;
             }
+            "g" if crate::svg::preset::preset_name(node).is_some() => {
+                self.emit_preset(node, &style, transform)?;
+            }
             "g" | "svg" => {
                 for child in node.children().filter(|n| n.is_element()) {
                     self.emit_node(child, &style, transform)?;
@@ -657,7 +661,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         self.writer
             .write_event(Event::End(BytesEnd::new("p:nvGraphicFramePr")))?;
 
-        self.write_xfrm_tag("p:xfrm", x, y, cx, cy)?;
+        self.write_xfrm_tag(BytesStart::new("p:xfrm"), x, y, cx, cy)?;
 
         self.writer
             .write_event(Event::Start(BytesStart::new("a:graphic")))?;
@@ -846,6 +850,77 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         res
     }
 
+    /// A `data-pptx-preset` group becomes one `prstGeom` shape (or `p:cxnSp` for connectors);
+    /// its child paths are only the SVG preview. Rotation and mirroring go into `a:xfrm`.
+    fn emit_preset(
+        &mut self,
+        node: Node<'_, '_>,
+        style: &StyleState,
+        transform: Affine2D,
+    ) -> Result<()> {
+        use crate::svg::preset::{preset_adjustments, preset_frame, preset_name};
+        let prst = preset_name(node).unwrap_or("rect");
+        let (x, y, w, h) = preset_frame(node).map_err(|e| anyhow::anyhow!(e))?;
+        let adj = preset_adjustments(node).map_err(|e| anyhow::anyhow!(e))?;
+
+        // Decompose the transform into rotation, axis scales and mirroring about the center.
+        let sx = transform.a.hypot(transform.b);
+        let sy = transform.c.hypot(transform.d);
+        let det = transform.a * transform.d - transform.b * transform.c;
+        let flip_v = det < 0.0;
+        let angle = transform.b.atan2(transform.a).to_degrees();
+        let (cx, cy) = transform.apply(x + w / 2.0, y + h / 2.0);
+        let (fw, fh) = (w * sx, h * sy);
+
+        let mut xfrm = BytesStart::new("a:xfrm");
+        let mut rot = ((angle.rem_euclid(360.0)) * 60000.0).round() as i64 % 21_600_000;
+        // A horizontal mirror decomposes as flipV + 180°; write it as the flipH users expect.
+        let flip_h = flip_v && rot == 10_800_000;
+        if flip_h {
+            rot = 0;
+        }
+        if rot != 0 {
+            xfrm.push_attribute(("rot", rot.to_string().as_str()));
+        }
+        if flip_h {
+            xfrm.push_attribute(("flipH", "1"));
+        } else if flip_v {
+            xfrm.push_attribute(("flipV", "1"));
+        }
+
+        // Line ends live on the open preview path after expansion.
+        let mut style = style.clone();
+        for child in node.children().filter(|c| c.is_element()) {
+            style.marker_start = style.marker_start.take().or_else(|| {
+                child
+                    .attribute("marker-start")
+                    .and_then(local_url_id)
+                    .map(str::to_string)
+            });
+            style.marker_end = style.marker_end.take().or_else(|| {
+                child
+                    .attribute("marker-end")
+                    .and_then(local_url_id)
+                    .map(str::to_string)
+            });
+        }
+
+        self.write_preset_shape(
+            node.attribute("id").unwrap_or(prst),
+            prst,
+            &adj,
+            (
+                self.view_box.to_emu_x(cx - fw / 2.0),
+                self.view_box.to_emu_y(cy - fh / 2.0),
+                self.view_box.to_emu_w(fw),
+                self.view_box.to_emu_h(fh),
+            ),
+            xfrm,
+            &style,
+            transform.avg_scale(),
+        )
+    }
+
     fn emit_rect(
         &mut self,
         node: Node<'_, '_>,
@@ -902,19 +977,22 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             let ratio = ((radius / short_side) * 100_000.0)
                 .round()
                 .clamp(0.0, 50_000.0) as i64;
-            ("roundRect", Some(ratio))
+            ("roundRect", vec![("adj".to_string(), ratio)])
         } else {
-            ("rect", None)
+            ("rect", Vec::new())
         };
 
         self.write_preset_shape(
             node.attribute("id").unwrap_or("Rect"),
             prst,
-            adj,
-            self.view_box.to_emu_x(x0),
-            self.view_box.to_emu_y(y0),
-            self.view_box.to_emu_w(width),
-            self.view_box.to_emu_h(height),
+            &adj,
+            (
+                self.view_box.to_emu_x(x0),
+                self.view_box.to_emu_y(y0),
+                self.view_box.to_emu_w(width),
+                self.view_box.to_emu_h(height),
+            ),
+            BytesStart::new("a:xfrm"),
             style,
             transform.avg_scale(),
         )
@@ -1019,11 +1097,14 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         self.write_preset_shape(
             name,
             "ellipse",
-            None,
-            self.view_box.to_emu_x(min_x),
-            self.view_box.to_emu_y(min_y),
-            self.view_box.to_emu_w(width),
-            self.view_box.to_emu_h(height),
+            &[],
+            (
+                self.view_box.to_emu_x(min_x),
+                self.view_box.to_emu_y(min_y),
+                self.view_box.to_emu_w(width),
+                self.view_box.to_emu_h(height),
+            ),
+            BytesStart::new("a:xfrm"),
             style,
             transform.avg_scale(),
         )
@@ -1512,35 +1593,53 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         &mut self,
         name: &str,
         prst: &str,
-        round_adj: Option<i64>,
-        x: i64,
-        y: i64,
-        cx: i64,
-        cy: i64,
+        adj: &[(String, i64)],
+        (x, y, cx, cy): (i64, i64, i64, i64),
+        xfrm: BytesStart<'_>,
         style: &StyleState,
         stroke_scale: f64,
     ) -> Result<()> {
         let shape_id = self.alloc_id().to_string();
+        let connector = crate::svg::preset::is_connector(prst);
+        let (shape_tag, nv_tag) = if connector {
+            ("p:cxnSp", "p:nvCxnSpPr")
+        } else {
+            ("p:sp", "p:nvSpPr")
+        };
 
         self.writer
-            .write_event(Event::Start(BytesStart::new("p:sp")))?;
-        self.write_nv_sp_pr(&shape_id, name)?;
+            .write_event(Event::Start(BytesStart::new(shape_tag)))?;
+        self.writer
+            .write_event(Event::Start(BytesStart::new(nv_tag)))?;
+        self.write_c_nv_pr(&shape_id, name)?;
+        let c_nv = if connector {
+            "p:cNvCxnSpPr"
+        } else {
+            "p:cNvSpPr"
+        };
+        self.writer
+            .write_event(Event::Empty(BytesStart::new(c_nv)))?;
+        self.writer
+            .write_event(Event::Empty(BytesStart::new("p:nvPr")))?;
+        self.writer.write_event(Event::End(BytesEnd::new(nv_tag)))?;
 
         self.writer
             .write_event(Event::Start(BytesStart::new("p:spPr")))?;
-        self.write_xfrm(x, y, cx, cy)?;
+        self.write_xfrm_tag(xfrm, x, y, cx, cy)?;
 
         let mut prst_el = BytesStart::new("a:prstGeom");
         prst_el.push_attribute(("prst", prst));
         self.writer.write_event(Event::Start(prst_el))?;
-        if let Some(adj) = round_adj {
+        if !adj.is_empty() {
             self.writer
                 .write_event(Event::Start(BytesStart::new("a:avLst")))?;
-            let fmla = format!("val {adj}");
-            let mut gd = BytesStart::new("a:gd");
-            gd.push_attribute(("name", "adj"));
-            gd.push_attribute(("fmla", fmla.as_str()));
-            self.writer.write_event(Event::Empty(gd))?;
+            for (guide, value) in adj {
+                let fmla = format!("val {value}");
+                let mut gd = BytesStart::new("a:gd");
+                gd.push_attribute(("name", guide.as_str()));
+                gd.push_attribute(("fmla", fmla.as_str()));
+                self.writer.write_event(Event::Empty(gd))?;
+            }
             self.writer
                 .write_event(Event::End(BytesEnd::new("a:avLst")))?;
         } else {
@@ -1554,8 +1653,11 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
 
         self.writer
             .write_event(Event::End(BytesEnd::new("p:spPr")))?;
-        self.write_empty_tx_body()?;
-        self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
+        if !connector {
+            self.write_empty_tx_body()?;
+        }
+        self.writer
+            .write_event(Event::End(BytesEnd::new(shape_tag)))?;
         Ok(())
     }
 
@@ -1702,7 +1804,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
         self.writer
             .write_event(Event::End(BytesEnd::new("p:nvGraphicFramePr")))?;
 
-        self.write_xfrm_tag("p:xfrm", x, y, cx, cy)?;
+        self.write_xfrm_tag(BytesStart::new("p:xfrm"), x, y, cx, cy)?;
 
         self.writer
             .write_event(Event::Start(BytesStart::new("a:graphic")))?;
@@ -1773,18 +1875,25 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
     }
 
     fn write_xfrm(&mut self, x: i64, y: i64, cx: i64, cy: i64) -> Result<()> {
-        self.write_xfrm_tag("a:xfrm", x, y, cx, cy)
+        self.write_xfrm_tag(BytesStart::new("a:xfrm"), x, y, cx, cy)
     }
 
     /// Writes `<tag><a:off/><a:ext/></tag>`; `p:xfrm` for graphic frames, `a:xfrm` for shapes.
-    fn write_xfrm_tag(&mut self, tag: &str, x: i64, y: i64, cx: i64, cy: i64) -> Result<()> {
+    fn write_xfrm_tag(
+        &mut self,
+        start: BytesStart<'_>,
+        x: i64,
+        y: i64,
+        cx: i64,
+        cy: i64,
+    ) -> Result<()> {
+        let tag = start.name().as_ref().to_string();
         let x_s = x.to_string();
         let y_s = y.to_string();
         let cx_s = cx.max(0).to_string();
         let cy_s = cy.max(0).to_string();
 
-        self.writer
-            .write_event(Event::Start(BytesStart::new(tag)))?;
+        self.writer.write_event(Event::Start(start))?;
         let mut off = BytesStart::new("a:off");
         off.push_attribute(("x", x_s.as_str()));
         off.push_attribute(("y", y_s.as_str()));
@@ -2805,6 +2914,34 @@ mod tests {
         assert!(xml.contains(r#"val="80000""#));
         // 6,4 is not a preset pattern: it becomes a custom dash relative to the 2px width.
         assert!(xml.contains(r#"<a:custDash><a:ds d="300000" sp="200000"/></a:custDash>"#));
+    }
+
+    #[test]
+    fn converts_preset_shapes_with_adjustments_rotation_mirror_and_connectors() {
+        let svg = r##"
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <defs><marker id="tri" orient="auto" markerWidth="4" markerHeight="4"><polygon points="0,0 10,5 0,10" fill="#1E3A8A"/></marker></defs>
+              <rect id="c1" data-pptx-preset="chevron" x="100" y="100" width="240" height="120" fill="#2563EB" data-pptx-adj="adj=40%"/>
+              <rect id="c2" data-pptx-preset="chevron" x="420" y="100" width="240" height="120" fill="#2563EB" transform="rotate(30 540 160)"/>
+              <g transform="translate(1060 100) scale(-1 1)"><rect id="m" data-pptx-preset="rightArrow" x="0" y="0" width="240" height="120" fill="#F97316"/></g>
+              <rect id="k" data-pptx-preset="bentConnector3" x="420" y="340" width="300" height="200" fill="none" stroke="#1E3A8A" stroke-width="3" marker-end="url(#tri)"/>
+            </svg>
+        "##;
+        assert!(crate::svg::validate_svg(svg).valid);
+        let xml =
+            String::from_utf8(svg_to_slide(svg, 1, None, false, &mut 1).unwrap().xml).unwrap();
+
+        assert!(xml.contains(r#"<a:prstGeom prst="chevron"><a:avLst><a:gd name="adj" fmla="val 40000"/></a:avLst></a:prstGeom>"#));
+        assert!(xml.contains(r#"<a:xfrm rot="1800000"><a:off x="4000500" y="952500"/><a:ext cx="2286000" cy="1143000"/>"#));
+        assert!(xml.contains(r#"<a:xfrm flipH="1"><a:off x="7810500" y="952500"/>"#));
+        assert!(xml.contains(r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="5" name="k"/><p:cNvCxnSpPr/>"#));
+        assert!(
+            xml.contains(
+                r#"<a:tailEnd type="triangle" w="lg" len="lg"/></a:ln></p:spPr></p:cxnSp>"#
+            )
+        );
+        // The preview paths are not exported as extra shapes.
+        assert!(!xml.contains("<a:custGeom>"));
     }
 
     #[test]

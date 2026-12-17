@@ -19,6 +19,7 @@
 | テキスト | `text`, `tspan` | ネイティブテキストボックス（`p:sp txBox="1"` + `p:txBody`、全角/半角幅推定および独立 `tspan x/y` 対応） |
 | 画像 | `image` | `ppt/media/` 埋め込み + `<p:pic>`（PNG / JPEG / GIF の data URI または `project_dir` 内のローカルファイル） |
 | グラデーション・定義 | `linearGradient`, `radialGradient`, `stop`, `use` | `fill="url(#id)"` を `<a:gradFill>`、`<use href="#id">` を対象要素展開へ変換 |
+| Office プリセット図形 | `rect` / `g` に `data-pptx-preset` | 187 種の `<a:prstGeom>`（調整値付き、コネクタは `p:cxnSp`）へ変換（§5.2） |
 | 線端マーカー | `marker` | `marker-start` / `marker-end` を `<a:headEnd>` / `<a:tailEnd>` へ変換（§5.1） |
 
 ## 4. 禁止事項
@@ -49,3 +50,19 @@
 `stroke-dasharray` は SVG では絶対長、DrawingML では線幅の倍数なので、値を線幅で割って変換します。比が DrawingML のプリセット（`sysDot` 1:1、`sysDash` 3:1、`dot` 1:3、`dash` 4:3、`lgDash` 8:3、`dashDot` 4:3:1:3 など）に一致すれば `<a:prstDash>`、それ以外はすべての区間を `<a:custDash>` で再現します。負の値や全部 0 の配列はエラーです。
 
 `stroke-miterlimit`（1〜21474.83647）は `<a:miter lim>`（1 = 100000）へ変換します。`stroke-linejoin="miter"` で上限の指定がない場合は `lim="800000"` を出力します。
+
+### 5.2 Office プリセット図形（`data-pptx-preset`）
+PowerPoint の 187 種のプリセット図形（`ST_ShapeType`）を、調整ハンドル付きの編集可能な図形として出力できます。空の `<rect>` に名前と枠を書きます。
+
+```xml
+<rect data-pptx-preset="chevron" x="100" y="100" width="240" height="120"
+      fill="#2563EB" data-pptx-adj="adj=40%"/>
+```
+
+- `data-pptx-adj` は `ガイド名=値` を `;` 区切りで並べます。値は DrawingML の整数（`50000` = 50%）、`25%`（×1000）、`90deg`（×60000）のいずれかです。図形にないガイド名はエラーです。
+- 保存（MCP `upsert_slide` / Web UI）・プレビュー・書き出しの前に、`<g data-pptx-preset="..." data-pptx-frame="x y w h">` と、ECMA の形状定義から計算したプレビュー用 `<path>` 群へ展開します。展開済みの `<g>` は再展開のたびに `data-pptx-*` から子パスを作り直すので、形を変えるときはパスではなく属性を編集してください。PPTX には子パスではなく `<a:prstGeom>` 1 つだけが出力されます。
+- 塗り・線・破線・`opacity` などは通常の図形と同じ属性で指定します。`transform` の回転・反転は `<a:xfrm rot / flipH / flipV>` になります。
+- `straightConnector1` / `bentConnector2〜5` / `curvedConnector2〜5` はコネクタ（`p:cxnSp`、端点の接続なし）として出力し、`fill="none"` が必須です。`marker-start` / `marker-end`（§5.1）も指定できます。
+- 文字は図形の中に入れず、別の `<text>` として重ねてください。
+- ppt-master の展開形式（`<g data-pptx-authoring="preset" data-pptx-prst="..." data-pptx-frame="..." data-pptx-av-*>`）もそのまま読み込めます。
+- 形状定義は Apache POI 5.4.1 の `presetShapeDefinitions.xml`（Apache License 2.0、`assets/presets/NOTICE.md`）を同梱しています。

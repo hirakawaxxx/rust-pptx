@@ -11,7 +11,7 @@ Strategist が作成した `design_spec` と `rust-pptx` の SVG 規約（`svg-c
 5. `preview_slide` で文字のはみ出し・重なり・コントラストを目視で確認する。情報を保ったまま削れる枠線・装飾・言葉を一つ探し、見つかれば削る。
 
 ## SVG 記述ルール
-- 許可要素のみ使用する: `svg`, `defs`, `g`, `a`, `title`, `desc`, `rect`, `circle`, `ellipse`, `line`, `path`, `polygon`, `polyline`, `text`, `tspan`, `image`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `use`, `marker`（線端の矢印。`marker-start` / `marker-end` で参照）。
+- 許可要素のみ使用する: `svg`, `defs`, `g`, `a`, `title`, `desc`, `rect`, `circle`, `ellipse`, `line`, `path`, `polygon`, `polyline`, `text`, `tspan`, `image`, `linearGradient`, `radialGradient`, `stop`, `clipPath`, `use`, `marker`（線端の矢印。`marker-start` / `marker-end` で参照）。矢印・吹き出し・フローチャート記号などの定型図形は `<rect data-pptx-preset="名前" x y width height>` で PowerPoint のプリセット図形 187 種として描けます（`svg-contract.md` §5.2）。
 - `<style>` タグ、`<script>` タグ、`<foreignObject>`、`<filter>`、`on*` イベント属性は絶対に使用しない（fail-closed でエラーになります）。
 - 複数行テキストは `<text>` 内に `<tspan dy="...">` を用いて明示的に改行する。
 - 背景は必ず最背面に `<rect x="0" y="0" width="1280" height="720" fill="..."/>` として配置する。

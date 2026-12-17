@@ -600,7 +600,9 @@ impl RustPptxServer {
         &self,
         Parameters(params): Parameters<UpsertSlideParams>,
     ) -> Result<Json<UpsertSlideResponse>, McpError> {
-        let report: ValidationReport = validate_svg(&params.svg_content);
+        // Store presets expanded so every SVG viewer shows the real contour.
+        let svg_content = crate::svg::preset::expand_presets(&params.svg_content).into_owned();
+        let report: ValidationReport = validate_svg(&svg_content);
         let validation_status = report.status();
         let validation_errors_json = report.errors_json().map_err(internal)?;
 
@@ -620,7 +622,7 @@ impl RustPptxServer {
                 title: params.title,
                 page_rhythm: params.page_rhythm,
                 layout_id: params.layout_id,
-                svg_content: params.svg_content,
+                svg_content,
                 speaker_notes: params.speaker_notes,
                 validation_status,
                 validation_errors_json,
