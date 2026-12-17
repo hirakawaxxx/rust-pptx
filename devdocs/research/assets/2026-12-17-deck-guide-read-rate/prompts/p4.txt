@@ -1,0 +1,1 @@
+SaaSの3つの料金プラン（Free / Pro / Enterprise）を比較する表のスライドを1枚作って、pptxで出力して。
