@@ -215,9 +215,7 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
 /// Checks `marker-start` / `marker-end` against the native line-end contract and validates
 /// `stroke-dasharray` / `stroke-miterlimit` values (svg-contract.md §5.1).
 fn validate_strokes(svg: &str, errors: &mut Vec<ValidationError>) {
-    use super::stroke::{
-        MARKER_TARGETS, local_url_id, parse_dasharray, parse_miterlimit, resolve_line_end,
-    };
+    use super::stroke::{local_url_id, parse_dasharray, parse_miterlimit, resolve_line_end};
     let Ok(doc) = Document::parse(svg) else {
         return;
     };
@@ -254,7 +252,7 @@ fn validate_strokes(svg: &str, errors: &mut Vec<ValidationError>) {
                     ));
                 }
                 "marker-start" | "marker-end" if !value.eq_ignore_ascii_case("none") => {
-                    if !MARKER_TARGETS.contains(&tag) {
+                    if !matches!(tag, "line" | "path" | "polyline") {
                         errors.push(ValidationError::new(
                             "invalid_marker",
                             format!("{name} is allowed only on <line>, <path> or <polyline>, not <{tag}>"),

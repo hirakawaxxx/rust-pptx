@@ -386,7 +386,7 @@ struct SlideBuilder<'a, 'b, 'c> {
     next_shape_id: u32,
     slide_index: usize,
     gradients: HashMap<String, GradientDef>,
-    line_ends: HashMap<String, (LineEnd, LineEnd)>,
+    line_ends: HashMap<String, LineEnd>,
     images: Vec<EmbeddedImage>,
     hyperlinks: Vec<ExternalHyperlink>,
     charts: Vec<EmbeddedChart>,
@@ -1879,17 +1879,16 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
                 }
                 (None, None) => {}
             }
-            for (tag, id, is_start) in [
-                ("a:headEnd", style.marker_start.as_deref(), true),
-                ("a:tailEnd", style.marker_end.as_deref(), false),
+            for (tag, id) in [
+                ("a:headEnd", style.marker_start.as_deref()),
+                ("a:tailEnd", style.marker_end.as_deref()),
             ] {
-                let Some(&(start, end)) = id.and_then(|id| self.line_ends.get(id)) else {
+                let Some(line_end) = id.and_then(|id| self.line_ends.get(id)) else {
                     continue;
                 };
-                let line_end = if is_start { start } else { end };
                 let (w, len) = line_end.size_buckets(style.stroke_width);
                 let mut el = BytesStart::new(tag);
-                el.push_attribute(("type", line_end.kind.as_ooxml()));
+                el.push_attribute(("type", line_end.kind));
                 el.push_attribute(("w", w));
                 el.push_attribute(("len", len));
                 self.writer.write_event(Event::Empty(el))?;

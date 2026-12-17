@@ -6,32 +6,11 @@ use std::collections::HashMap;
 use roxmltree::Node;
 use svgtypes::{PathParser, PathSegment, PointsParser};
 
-/// DrawingML `ST_LineEndType` values an SVG `<marker>` can map to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineEndKind {
-    Triangle,
-    Stealth,
-    Arrow,
-    Diamond,
-    Oval,
-}
-
-impl LineEndKind {
-    pub fn as_ooxml(self) -> &'static str {
-        match self {
-            Self::Triangle => "triangle",
-            Self::Stealth => "stealth",
-            Self::Arrow => "arrow",
-            Self::Diamond => "diamond",
-            Self::Oval => "oval",
-        }
-    }
-}
-
 /// A classified `<marker>` ready to become `<a:headEnd>` / `<a:tailEnd>`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineEnd {
-    pub kind: LineEndKind,
+    /// DrawingML `ST_LineEndType`: triangle, stealth, arrow, diamond or oval.
+    pub kind: &'static str,
     /// `markerHeight` (across the line), in user units or stroke widths per `user_space`.
     pub width: f64,
     /// `markerWidth` (along the line).
@@ -61,9 +40,6 @@ fn bucket(ratio: f64) -> &'static str {
     }
 }
 
-/// Elements that may carry `marker-start` / `marker-end`.
-pub const MARKER_TARGETS: &[&str] = &["line", "path", "polyline"];
-
 /// Resolves `url(#id)` to `id`; `None` for anything else (quoted, external, `none`).
 pub fn local_url_id(raw: &str) -> Option<&str> {
     let inner = raw.trim().strip_prefix("url(#")?.strip_suffix(')')?;
@@ -87,7 +63,7 @@ fn segments_cross(a0: (f64, f64), a1: (f64, f64), b0: (f64, f64), b1: (f64, f64)
     cross(a0, a1, b0) * cross(a0, a1, b1) < 0.0 && cross(b0, b1, a0) * cross(b0, b1, a1) < 0.0
 }
 
-fn quad_kind(p: &[(f64, f64)]) -> Option<LineEndKind> {
+fn quad_kind(p: &[(f64, f64)]) -> Option<&'static str> {
     if p.len() != 4
         || segments_cross(p[0], p[1], p[2], p[3])
         || segments_cross(p[1], p[2], p[3], p[0])
@@ -101,11 +77,7 @@ fn quad_kind(p: &[(f64, f64)]) -> Option<LineEndKind> {
         return None;
     }
     let all_same = turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0);
-    Some(if all_same {
-        LineEndKind::Diamond
-    } else {
-        LineEndKind::Stealth
-    })
+    Some(if all_same { "diamond" } else { "stealth" })
 }
 
 /// Vertices of an `M`/`L`-only marker path and whether it ends with `Z`.
@@ -146,18 +118,16 @@ fn shape_points(shape: Node<'_, '_>) -> Option<Vec<(f64, f64)>> {
 }
 
 /// Classifies one marker's single child into a DrawingML line end.
-pub fn classify_marker_shape(marker: Node<'_, '_>) -> Option<LineEndKind> {
+pub fn classify_marker_shape(marker: Node<'_, '_>) -> Option<&'static str> {
     let shape = marker_shape(marker)?;
     match shape.tag_name().name() {
-        "circle" | "ellipse" => Some(LineEndKind::Oval),
+        "circle" | "ellipse" => Some("oval"),
         "path" => {
             let (pts, closed) = path_points(shape.attribute("d")?)?;
             match pts.len() {
-                3 if cross(pts[0], pts[1], pts[2]).abs() > 1e-12 => Some(if closed {
-                    LineEndKind::Triangle
-                } else {
-                    LineEndKind::Arrow
-                }),
+                3 if cross(pts[0], pts[1], pts[2]).abs() > 1e-12 => {
+                    Some(if closed { "triangle" } else { "arrow" })
+                }
                 4 if closed => quad_kind(&pts),
                 _ => None,
             }
@@ -165,7 +135,7 @@ pub fn classify_marker_shape(marker: Node<'_, '_>) -> Option<LineEndKind> {
         "polygon" => {
             let pts: Vec<(f64, f64)> = PointsParser::from(shape.attribute("points")?).collect();
             match pts.len() {
-                3 if cross(pts[0], pts[1], pts[2]).abs() > 1e-12 => Some(LineEndKind::Triangle),
+                3 if cross(pts[0], pts[1], pts[2]).abs() > 1e-12 => Some("triangle"),
                 4 => quad_kind(&pts),
                 _ => None,
             }
@@ -175,13 +145,13 @@ pub fn classify_marker_shape(marker: Node<'_, '_>) -> Option<LineEndKind> {
 }
 
 /// Whether a directional tip points along +x (`forward`) or -x, in the marker's local frame.
-fn points_outward(shape: Node<'_, '_>, kind: LineEndKind, forward: bool) -> bool {
+fn points_outward(shape: Node<'_, '_>, kind: &str, forward: bool) -> bool {
     let Some(pts) = shape_points(shape) else {
         return false;
     };
     let n = pts.len();
     for (i, &(x, y)) in pts.iter().enumerate() {
-        if kind == LineEndKind::Arrow && i != 1 {
+        if kind == "arrow" && i != 1 {
             continue;
         }
         let left = pts[(i + n - 1) % n];
@@ -190,7 +160,7 @@ fn points_outward(shape: Node<'_, '_>, kind: LineEndKind, forward: bool) -> bool
         {
             continue;
         }
-        if kind == LineEndKind::Stealth {
+        if kind == "stealth" {
             let notch_x = pts[(i + 2) % 4].0;
             if !(x.min(left.0) < notch_x && notch_x < x.max(left.0)) {
                 continue;
@@ -250,10 +220,7 @@ pub fn resolve_line_end(marker: Node<'_, '_>, attribute: &str) -> Result<LineEnd
              or one <circle>/<ellipse> (oval), with M/L commands only"
         ));
     };
-    if matches!(
-        kind,
-        LineEndKind::Triangle | LineEndKind::Arrow | LineEndKind::Stealth
-    ) {
+    if matches!(kind, "triangle" | "arrow" | "stealth") {
         let forward = attribute == "marker-end" || orient == "auto-start-reverse";
         if !points_outward(shape, kind, forward) {
             return Err(format!(
@@ -262,7 +229,7 @@ pub fn resolve_line_end(marker: Node<'_, '_>, attribute: &str) -> Result<LineEnd
             ));
         }
     }
-    if kind == LineEndKind::Arrow && shape.attribute("fill").map(str::trim) != Some("none") {
+    if kind == "arrow" && shape.attribute("fill").map(str::trim) != Some("none") {
         return Err(format!("{label} open arrow marker requires fill=\"none\""));
     }
     Ok(LineEnd {
@@ -274,26 +241,19 @@ pub fn resolve_line_end(marker: Node<'_, '_>, attribute: &str) -> Result<LineEnd
 }
 
 /// The marker paint that should match the parent stroke (fill, or stroke for open arrows).
-pub fn marker_paint<'a>(marker: Node<'a, '_>, kind: LineEndKind) -> Option<&'a str> {
-    let shape = marker_shape(marker)?;
-    if kind == LineEndKind::Arrow {
-        shape.attribute("stroke")
-    } else {
-        shape.attribute("fill")
-    }
+pub fn marker_paint<'a>(marker: Node<'a, '_>, kind: &str) -> Option<&'a str> {
+    marker_shape(marker)?.attribute(if kind == "arrow" { "stroke" } else { "fill" })
 }
 
-/// Maps each `<marker id>` in the document to its validated line end (invalid ones are skipped).
-pub fn collect_line_ends(root: Node<'_, '_>) -> HashMap<String, (LineEnd, LineEnd)> {
+/// Maps each valid `<marker id>` to its line end. Shape and size do not depend on which end
+/// the marker sits on; only the orientation check does, which the validator enforces.
+pub fn collect_line_ends(root: Node<'_, '_>) -> HashMap<String, LineEnd> {
     root.descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "marker")
+        .filter(|n| n.has_tag_name("marker"))
         .filter_map(|m| {
-            let id = m.attribute("id")?.to_string();
-            // Orientation differs between start and end, so resolve both.
-            let start = resolve_line_end(m, "marker-start");
-            let end = resolve_line_end(m, "marker-end");
-            let any = start.clone().or(end.clone()).ok()?;
-            Some((id, (start.unwrap_or(any), end.unwrap_or(any))))
+            let end =
+                resolve_line_end(m, "marker-end").or_else(|_| resolve_line_end(m, "marker-start"));
+            Some((m.attribute("id")?.to_string(), end.ok()?))
         })
         .collect()
 }
@@ -385,7 +345,7 @@ mod tests {
         )
     }
 
-    fn classify(body: &str) -> Option<LineEndKind> {
+    fn classify(body: &str) -> Option<&'static str> {
         let svg = marker(body, "auto");
         let doc = roxmltree::Document::parse(&svg).unwrap();
         let m = doc
@@ -399,28 +359,25 @@ mod tests {
     fn classifies_the_five_native_line_ends() {
         assert_eq!(
             classify(r#"<polygon points="0,0 10,5 0,10"/>"#),
-            Some(LineEndKind::Triangle)
+            Some("triangle")
         );
         assert_eq!(
             classify(r#"<path d="M0 0 L10 5 L0 10 Z"/>"#),
-            Some(LineEndKind::Triangle)
+            Some("triangle")
         );
         assert_eq!(
             classify(r#"<path d="M0 0 L10 5 L0 10" fill="none"/>"#),
-            Some(LineEndKind::Arrow)
+            Some("arrow")
         );
         assert_eq!(
             classify(r#"<polygon points="0,5 5,0 10,5 5,10"/>"#),
-            Some(LineEndKind::Diamond)
+            Some("diamond")
         );
         assert_eq!(
             classify(r#"<polygon points="0,0 10,5 0,10 3,5"/>"#),
-            Some(LineEndKind::Stealth)
+            Some("stealth")
         );
-        assert_eq!(
-            classify(r#"<circle cx="5" cy="5" r="5"/>"#),
-            Some(LineEndKind::Oval)
-        );
+        assert_eq!(classify(r#"<circle cx="5" cy="5" r="5"/>"#), Some("oval"));
         assert_eq!(classify(r#"<rect width="5" height="5"/>"#), None);
         assert_eq!(classify(r#"<path d="M0 0 C 1 1 2 2 3 3"/>"#), None);
         assert_eq!(classify(r#"<polygon points="0,0 5,5 10,10"/>"#), None);
@@ -444,7 +401,7 @@ mod tests {
             .find(|n| n.has_tag_name("marker"))
             .unwrap();
         let end = resolve_line_end(m, "marker-start").expect("outward start");
-        assert_eq!(end.kind, LineEndKind::Triangle);
+        assert_eq!(end.kind, "triangle");
         assert_eq!(end.size_buckets(1.0), ("lg", "lg"));
     }
 
