@@ -168,6 +168,15 @@ rust-pptx serve --port 3000
 
 Stop the background Web UI daemon at any time with `rust-pptx stop`.
 
+**Or install as a Claude Code plugin** (bundles the `rust-pptx-deck` skill and starts `rust-pptx stdio`; the binary must be on `PATH`):
+
+```text
+/plugin marketplace add hirakawaxxx/rust-pptx
+/plugin install rust-pptx@rust-pptx
+```
+
+The deck authoring guide lives in [`assets/skills/rust-pptx-deck/`](assets/skills/rust-pptx-deck/) and is served identically through `get_deck_guide`, `skill://` resources, the MCP Skills extension (`skills/list` / `skills/get`), and the plugin. See [`assets/skills/README.md`](assets/skills/README.md) for how it is maintained.
+
 ### 3. CLI Usage
 
 ```bash
@@ -214,7 +223,7 @@ rust-pptx project history <project_id> <page_index>
 | `get_design_asset` | Fetch Brand tokens/guidelines, Layout SVG + `data-pptx-bounds` slots, or Kit contents |
 | `save_design_asset` | Create or update a user-defined Kit, Brand, or wireframe Layout |
 | `import_pptx_kit` | Extract a Kit (Brand from `theme1.xml` + wireframe Layouts) from an existing `.pptx` |
-| `get_deck_guide` | Return one section of the deck authoring guide (`overview`, `anti-slop`, `native-charts`, `native-tables`, …) as Markdown |
+| `get_deck_guide` | Return any file of the deck authoring skill: `overview`, `index` (all files), a short name such as `anti-slop`, or a path such as `references/native-charts.md` |
 
 </details>
 

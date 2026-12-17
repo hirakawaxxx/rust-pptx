@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use crate::assets::{self, DeckGuideTopic};
+use crate::assets;
 use crate::pptx::import_kit::import_pptx_kit_from_path;
 use crate::store::{
     Brand, BrandTokens, CreateProjectInput, ExportRecord, Kit, KitSourceKind, Layout,
@@ -342,8 +342,10 @@ pub struct GetDesignAssetParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct GetDeckGuideParams {
-    /// Guide topic to fetch, e.g. `overview`, `anti-slop`, `native-charts`, `native-tables`.
-    pub topic: DeckGuideTopic,
+    /// `overview` (start here), `index` (list every file), a short name such as `anti-slop`
+    /// or `native-charts` (a file under `references/` without `.md`), or any path relative to
+    /// the skill folder such as `references/anti-slop.md` or `templates/01_cover.svg`.
+    pub topic: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -510,13 +512,21 @@ impl RustPptxServer {
 
     #[tool(
         name = "get_deck_guide",
-        description = "Return a section of the rust-pptx deck authoring guide as Markdown. Read `overview` before creating slides if the server instructions were not shown to you; read `anti-slop` when upsert_slide returns validation_warnings; read `native-charts`, `native-tables`, `icons-and-images`, `page-rhythm`, or `pptx-roundtrip` before using that feature."
+        description = "Return a file of the rust-pptx deck authoring guide (the rust-pptx-deck skill). Read `overview` before creating slides; it indexes the other files. `index` lists every file. Read `anti-slop` when upsert_slide returns validation_warnings; read `native-charts`, `native-tables`, `icons-and-images`, `page-rhythm`, or `pptx-roundtrip` before using that feature. Any path relative to the skill folder also works."
     )]
     fn get_deck_guide(
         &self,
         Parameters(params): Parameters<GetDeckGuideParams>,
     ) -> Result<CallToolResult, McpError> {
-        let (uri, content) = assets::get_deck_guide(params.topic);
+        let Some((uri, content)) = assets::get_deck_guide(&params.topic) else {
+            return Err(McpError::invalid_params(
+                format!(
+                    "unknown guide topic `{}`; call get_deck_guide with topic `index` to list them",
+                    params.topic
+                ),
+                None,
+            ));
+        };
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "<!-- {uri} -->\n{content}"
         ))]))
@@ -1172,12 +1182,27 @@ impl ServerHandler for RustPptxServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        let mut items = Vec::with_capacity(2 + assets::list_templates().len());
+        let skill_files = assets::list_deck_skill_files();
+        let mut items = Vec::with_capacity(1 + skill_files.len() + assets::list_templates().len());
 
         let mut skill_res = Resource::new(assets::DECK_SKILL_URI, assets::DECK_SKILL_NAME);
         skill_res.description = Some(format!("Start here: {}", assets::DECK_SKILL_DESCRIPTION));
         skill_res.mime_type = Some("text/markdown".to_string());
         items.push(skill_res);
+
+        // Every other file of the skill folder, so clients without the Skills extension can
+        // still discover and read the whole guide.
+        for file in skill_files
+            .iter()
+            .filter(|f| f.uri != assets::DECK_SKILL_URI)
+        {
+            let mut r = Resource::new(
+                file.uri,
+                format!("{}/{}", assets::DECK_SKILL_NAME, file.path),
+            );
+            r.mime_type = Some(file.mime_type.to_string());
+            items.push(r);
+        }
 
         let mut resource = Resource::new(RESOURCE_SVG_CONTRACT_URI, "svg_contract");
         resource.description =
@@ -1684,6 +1709,13 @@ mod tests {
                 .iter()
                 .any(|r| r["uri"] == RESOURCE_SVG_CONTRACT_URI)
         );
+        for file in assets::list_deck_skill_files() {
+            assert!(
+                resources.iter().any(|r| r["uri"] == file.uri),
+                "resources/list misses {}",
+                file.uri
+            );
+        }
 
         let (status, contract_read) = post_mcp(
             &app,
