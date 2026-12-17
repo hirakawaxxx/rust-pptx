@@ -56,73 +56,50 @@ pub struct ChartBounds {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ChartSeries {
-    #[serde(default)]
     pub name: String,
     /// Category values; `null` leaves a gap.
-    #[serde(default)]
     pub values: Vec<Option<f64>>,
-    #[serde(default)]
     pub color: Option<String>,
     /// Per-point colors (`null` keeps the series color).
-    #[serde(default)]
     pub point_colors: Vec<Option<String>>,
     /// Combo only: `column` / `line` / `area`.
     #[serde(default, rename = "type")]
     pub series_type: Option<ChartType>,
     /// Combo only: `"secondary"` plots against a right-hand value axis.
-    #[serde(default)]
     pub axis: Option<String>,
     /// Area fill opacity `0..1`.
-    #[serde(default)]
     pub fill_opacity: Option<f64>,
     /// Scatter / bubble coordinates and bubble sizes.
-    #[serde(default)]
     pub x: Vec<f64>,
-    #[serde(default)]
     pub y: Vec<f64>,
-    #[serde(default)]
     pub size: Vec<f64>,
     /// Box & whisker: optional category per value.
-    #[serde(default)]
     pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ChartAxis {
-    #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
     pub minimum: Option<f64>,
-    #[serde(default)]
     pub maximum: Option<f64>,
-    #[serde(default)]
     pub major_unit: Option<f64>,
-    #[serde(default)]
     pub number_format: Option<String>,
-    #[serde(default)]
     pub reverse: bool,
-    #[serde(default)]
     pub visible: Option<bool>,
-    #[serde(default)]
     pub major_gridlines: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ChartAxes {
-    #[serde(default)]
     pub category: Option<ChartAxis>,
-    #[serde(default)]
     pub value: Option<ChartAxis>,
-    #[serde(default)]
     pub secondary_value: Option<ChartAxis>,
     /// Scatter / bubble horizontal and vertical value axes.
-    #[serde(default)]
     pub x: Option<ChartAxis>,
-    #[serde(default)]
     pub y: Option<ChartAxis>,
 }
 
@@ -139,16 +116,12 @@ pub enum DataLabels {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ChartStyle {
     /// Series (or pie slice / ChartEx tile) palette, in order.
-    #[serde(default)]
     pub colors: Vec<String>,
-    #[serde(default)]
     pub text_color: Option<String>,
-    #[serde(default)]
     pub axis_color: Option<String>,
-    #[serde(default)]
     pub grid_color: Option<String>,
 }
 
