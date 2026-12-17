@@ -4,24 +4,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{FontdbResolver, Options, Tree, fontdb};
 
-/// Options for rendering an SVG slide into a PNG preview.
-#[derive(Debug, Clone, Copy)]
-pub struct RenderOptions {
-    /// Output scale factor (e.g. `1.0` for native size, `0.5` for half resolution).
-    pub scale: f32,
-    /// Whether to load system fonts into `fontdb` before rendering.
-    pub load_system_fonts: bool,
-}
-
-impl Default for RenderOptions {
-    fn default() -> Self {
-        Self {
-            scale: 1.0,
-            load_system_fonts: true,
-        }
-    }
-}
-
 /// Rendered PNG image bytes and pixel dimensions.
 #[derive(Debug, Clone)]
 pub struct RenderedPng {
@@ -37,28 +19,9 @@ pub fn load_system_fontdb() -> Arc<fontdb::Database> {
     Arc::new(db)
 }
 
-/// Renders an SVG string into PNG bytes using `resvg`.
-pub fn render_svg_to_png(svg: &str, options: &RenderOptions) -> Result<RenderedPng> {
-    let fontdb = if options.load_system_fonts {
-        load_system_fontdb()
-    } else {
-        Arc::new(fontdb::Database::new())
-    };
-    render_svg_to_png_with_fontdb(svg, options.scale, fontdb)
-}
-
-/// Renders an SVG string into PNG bytes using a caller-provided shared `fontdb::Database`.
-pub fn render_svg_to_png_with_fontdb(
-    svg: &str,
-    scale: f32,
-    fontdb: Arc<fontdb::Database>,
-) -> Result<RenderedPng> {
-    render_svg_to_png_with_fontdb_and_base(svg, scale, fontdb, None)
-}
-
-/// Renders an SVG string into PNG bytes, optionally resolving local `<image href>` strictly
-/// inside `allowed_base_dir`.
-pub fn render_svg_to_png_with_fontdb_and_base(
+/// Renders an SVG string into PNG bytes with `resvg` using the shared `fontdb`, resolving local
+/// `<image href>` only strictly inside `allowed_base_dir`.
+pub fn render_svg_to_png(
     svg: &str,
     scale: f32,
     fontdb: Arc<fontdb::Database>,
@@ -71,7 +34,7 @@ pub fn render_svg_to_png_with_fontdb_and_base(
     let expanded_svg = crate::assets::icons::inject_referenced_icons(svg);
     let usvg_options = Options::default();
     let font_resolver = FontdbResolver::new(move || fontdb);
-    let resolvers = super::safe_usvg_resolvers_with_base(&font_resolver, allowed_base_dir);
+    let resolvers = super::safe_usvg_resolvers(&font_resolver, allowed_base_dir);
 
     let tree = Tree::from_str(&expanded_svg, &usvg_options, &resolvers)
         .context("failed to parse SVG for rendering")?;
@@ -120,25 +83,13 @@ mod tests {
             </svg>
         "##;
 
-        let native = render_svg_to_png(
-            svg,
-            &RenderOptions {
-                scale: 1.0,
-                load_system_fonts: false,
-            },
-        )
-        .expect("render native png");
+        let native = render_svg_to_png(svg, 1.0, Arc::new(fontdb::Database::new()), None)
+            .expect("render native png");
         assert_eq!((native.width, native.height), (1280, 720));
         assert_eq!(png_dimensions(&native.bytes), (1280, 720));
 
-        let half = render_svg_to_png(
-            svg,
-            &RenderOptions {
-                scale: 0.5,
-                load_system_fonts: false,
-            },
-        )
-        .expect("render half-scale png");
+        let half = render_svg_to_png(svg, 0.5, Arc::new(fontdb::Database::new()), None)
+            .expect("render half-scale png");
         assert_eq!((half.width, half.height), (640, 360));
         assert_eq!(png_dimensions(&half.bytes), (640, 360));
     }
@@ -147,33 +98,14 @@ mod tests {
     fn rejects_invalid_scale_and_malformed_svg() {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"/>"#;
 
-        assert!(
-            render_svg_to_png(
-                svg,
-                &RenderOptions {
-                    scale: 0.0,
-                    load_system_fonts: false,
-                }
-            )
-            .is_err()
-        );
-        assert!(
-            render_svg_to_png(
-                svg,
-                &RenderOptions {
-                    scale: -1.0,
-                    load_system_fonts: false,
-                }
-            )
-            .is_err()
-        );
+        assert!(render_svg_to_png(svg, 0.0, Arc::new(fontdb::Database::new()), None).is_err());
+        assert!(render_svg_to_png(svg, -1.0, Arc::new(fontdb::Database::new()), None).is_err());
         assert!(
             render_svg_to_png(
                 "<svg><unclosed>",
-                &RenderOptions {
-                    scale: 1.0,
-                    load_system_fonts: false,
-                }
+                1.0,
+                Arc::new(fontdb::Database::new()),
+                None
             )
             .is_err()
         );

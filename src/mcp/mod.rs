@@ -38,9 +38,7 @@ use crate::store::{
     LayoutPageType, LayoutSlot, PageRhythm, Project, SaveBrandInput, SaveKitInput, SaveLayoutInput,
     Slide, SlideRevision, SlideWithRevision, Store, UpsertSlideInput, extract_layout_slots,
 };
-use crate::svg::{
-    ValidationReport, load_system_fontdb, render_svg_to_png_with_fontdb_and_base, validate_svg,
-};
+use crate::svg::{ValidationReport, load_system_fontdb, render_svg_to_png, validate_svg};
 
 const ALLOWED_LOCAL_ORIGINS: [&str; 2] = ["http://127.0.0.1:*", "http://localhost:*"];
 pub const RESOURCE_SVG_CONTRACT_URI: &str = "rust-pptx://docs/svg-contract";
@@ -726,7 +724,7 @@ impl RustPptxServer {
             };
 
             Ok::<_, McpError>(
-                render_svg_to_png_with_fontdb_and_base(
+                render_svg_to_png(
                     &svg_content,
                     scale,
                     Arc::clone(&state.fontdb),

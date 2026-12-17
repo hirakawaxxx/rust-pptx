@@ -16,22 +16,13 @@ pub use chart::{
     ChartBounds, ChartSeries, ChartSpec, ChartType, is_chart_marker_group, normalize_hex_color,
     parse_and_validate_chart_group,
 };
-pub use preview::{
-    RenderOptions, RenderedPng, load_system_fontdb, render_svg_to_png,
-    render_svg_to_png_with_fontdb, render_svg_to_png_with_fontdb_and_base,
-};
+pub use preview::{RenderedPng, load_system_fontdb, render_svg_to_png};
 pub use table::{TableSpec, is_table_marker_group, parse_and_validate_table_group};
 pub use validator::{ALLOWED_ELEMENTS, ValidationError, ValidationReport, ViewBox, validate_svg};
 
-/// Builds `usvg::Resolvers` that disables arbitrary local/remote file loading in `<image href>`.
-/// Only inline `data:` URIs are resolved unless `allowed_base_dir` is provided.
-pub fn safe_usvg_resolvers<'a>(font: &'a dyn FontResolver) -> Resolvers<'a> {
-    safe_usvg_resolvers_with_base(font, None)
-}
-
-/// Builds `usvg::Resolvers` that resolves `data:` URIs and, when `allowed_base_dir` is set,
-/// local PNG/JPEG/GIF/WebP files strictly inside `allowed_base_dir` (canonicalized).
-pub fn safe_usvg_resolvers_with_base<'a>(
+/// Builds `usvg::Resolvers` that never loads remote files: it resolves `data:` URIs and, only
+/// when `allowed_base_dir` is set, local PNG/JPEG/GIF/WebP files strictly inside it (canonicalized).
+pub fn safe_usvg_resolvers<'a>(
     font: &'a dyn FontResolver,
     allowed_base_dir: Option<&Path>,
 ) -> Resolvers<'a> {
@@ -105,7 +96,7 @@ pub(crate) fn parse_rgb(raw: &str) -> Option<(u8, u8, u8)> {
 pub fn parse_svg(svg: &str) -> Result<Tree> {
     let options = Options::default();
     let empty_fonts = FontdbResolver::default();
-    let resolvers = safe_usvg_resolvers(&empty_fonts);
+    let resolvers = safe_usvg_resolvers(&empty_fonts, None);
     let tree = Tree::from_str(svg, &options, &resolvers)?;
     Ok(tree)
 }

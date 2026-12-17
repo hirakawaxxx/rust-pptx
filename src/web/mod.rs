@@ -17,7 +17,7 @@ use crate::store::{
     ExportRecord, LayoutPageType, PageRhythm, Project, Slide, SlideRevision, Store,
     UpsertSlideInput, extract_layout_slots,
 };
-use crate::svg::{ValidationError, render_svg_to_png_with_fontdb_and_base, validate_svg};
+use crate::svg::{ValidationError, render_svg_to_png, validate_svg};
 
 #[derive(Debug, Serialize)]
 pub struct SlideDetail {
@@ -315,7 +315,7 @@ async fn preview_slide_png(
                 format!("slide not found: project={project_id}, page={page_index}"),
             ));
         };
-        render_svg_to_png_with_fontdb_and_base(
+        render_svg_to_png(
             &svg_content,
             scale,
             Arc::clone(&state.fontdb),
