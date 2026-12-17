@@ -2,7 +2,9 @@ use std::io::{Cursor, Write};
 
 use anyhow::{Context, Result};
 use quick_xml::Writer;
-use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
+
+use super::new_xml_writer;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -47,33 +49,8 @@ pub fn build_chart_assets(
 }
 
 pub fn chart_rels_xml(chart_index: usize) -> Result<Vec<u8>> {
-    let mut writer = new_xml_writer()?;
-    let mut rels = BytesStart::new("Relationships");
-    rels.push_attribute((
-        "xmlns",
-        "http://schemas.openxmlformats.org/package/2006/relationships",
-    ));
-    writer.write_event(Event::Start(rels))?;
-
     let target = format!("../embeddings/Microsoft_Excel_Worksheet{chart_index}.xlsx");
-    let mut rel = BytesStart::new("Relationship");
-    rel.push_attribute(("Id", "rId1"));
-    rel.push_attribute(("Type", REL_PACKAGE));
-    rel.push_attribute(("Target", target.as_str()));
-    writer.write_event(Event::Empty(rel))?;
-
-    writer.write_event(Event::End(BytesEnd::new("Relationships")))?;
-    Ok(writer.into_inner().into_inner())
-}
-
-fn new_xml_writer() -> Result<Writer<Cursor<Vec<u8>>>> {
-    let mut writer = Writer::new(Cursor::new(Vec::new()));
-    writer.write_event(Event::Decl(BytesDecl::new(
-        "1.0",
-        Some("UTF-8"),
-        Some("yes"),
-    )))?;
-    Ok(writer)
+    super::write_relationships(&[("rId1", REL_PACKAGE, &target)])
 }
 
 fn col_letter(mut col_zero_based: usize) -> String {

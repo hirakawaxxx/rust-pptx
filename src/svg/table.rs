@@ -141,20 +141,11 @@ fn resolve_table_bounds(node: Node<'_, '_>, from_meta: Option<ChartBounds>) -> O
         return Some(b);
     }
 
-    let attr_f = |n: Node<'_, '_>, k: &str| {
-        n.attribute(k)?
-            .trim()
-            .strip_suffix("px")
-            .unwrap_or(n.attribute(k)?.trim())
-            .parse::<f64>()
-            .ok()
-    };
-
     if let (Some(x), Some(y), Some(w), Some(h)) = (
-        attr_f(node, "data-x"),
-        attr_f(node, "data-y"),
-        attr_f(node, "data-width"),
-        attr_f(node, "data-height"),
+        super::attr_num(node, "data-x"),
+        super::attr_num(node, "data-y"),
+        super::attr_num(node, "data-width"),
+        super::attr_num(node, "data-height"),
     ) && w > 0.0
         && h > 0.0
     {
@@ -166,30 +157,27 @@ fn resolve_table_bounds(node: Node<'_, '_>, from_meta: Option<ChartBounds>) -> O
         });
     }
 
-    if let Some(raw) = node.attribute("data-pptx-bounds") {
-        let nums: Vec<f64> = raw
-            .split_whitespace()
-            .filter_map(|s| s.parse::<f64>().ok())
-            .collect();
-        if nums.len() == 4 && nums.iter().all(|v| v.is_finite()) && nums[2] > 0.0 && nums[3] > 0.0 {
-            return Some(ChartBounds {
-                x: nums[0],
-                y: nums[1],
-                width: nums[2],
-                height: nums[3],
-            });
-        }
+    if let Some((x, y, width, height)) = super::pptx_bounds(node) {
+        return Some(ChartBounds {
+            x,
+            y,
+            width,
+            height,
+        });
     }
 
     for child in node.children().filter(|c| c.is_element()) {
         if child.tag_name().name() == "rect"
-            && let (Some(w), Some(h)) = (attr_f(child, "width"), attr_f(child, "height"))
+            && let (Some(w), Some(h)) = (
+                super::attr_num(child, "width"),
+                super::attr_num(child, "height"),
+            )
             && w > 0.0
             && h > 0.0
         {
             return Some(ChartBounds {
-                x: attr_f(child, "x").unwrap_or(0.0),
-                y: attr_f(child, "y").unwrap_or(0.0),
+                x: super::attr_num(child, "x").unwrap_or(0.0),
+                y: super::attr_num(child, "y").unwrap_or(0.0),
                 width: w,
                 height: h,
             });

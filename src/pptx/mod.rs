@@ -18,10 +18,7 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::store::{ExportRecord, RecordExportInput, SlideWithRevision, Store, ValidationStatus};
 use chart::{EmbeddedChart, REL_CHART, chart_rels_xml};
 
-pub use drawingml::{
-    ConvertedSlide, EmbeddedImage, ExternalHyperlink, svg_to_slide, svg_to_slide_with_base,
-    svg_to_slide_with_options, svg_to_slide_xml,
-};
+pub use drawingml::{ConvertedSlide, EmbeddedImage, ExternalHyperlink, svg_to_slide};
 pub use roundtrip::{RoundtripOptions, roundtrip_pptx_bytes, roundtrip_pptx_file};
 
 /// Standard 16:9 slide width in EMU (1280px * 9525 EMU/px).
@@ -42,6 +39,13 @@ pub(crate) const NS_DOC_RELS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(crate) const NS_PRESENTATIONML: &str =
     "http://schemas.openxmlformats.org/presentationml/2006/main";
+
+pub(crate) const CT_SLIDE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
+pub(crate) const CT_CHART: &str =
+    "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+pub(crate) const CT_XLSX: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const REL_OFFICE_DOCUMENT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
@@ -77,24 +81,25 @@ pub struct SlideInput {
 }
 
 struct PreparedSlide {
-    xml: Vec<u8>,
-    images: Vec<EmbeddedImage>,
-    hyperlinks: Vec<ExternalHyperlink>,
-    charts: Vec<EmbeddedChart>,
+    converted: ConvertedSlide,
     notes: Option<String>,
 }
 
 /// Builds a minimal valid 16:9 PPTX archive containing a single blank slide.
 pub fn build_minimal_pptx_bytes() -> Result<Vec<u8>> {
     let mut cursor = Cursor::new(Vec::new());
+    let blank = svg_to_slide(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"/>"#,
+        1,
+        None,
+        false,
+        &mut 1,
+    )?;
     let slides = vec![PreparedSlide {
-        xml: blank_slide_xml()?,
-        images: Vec::new(),
-        hyperlinks: Vec::new(),
-        charts: Vec::new(),
+        converted: blank,
         notes: None,
     }];
-    write_pptx_with_prepared_slides(&mut cursor, &slides)?;
+    write_pptx_with_prepared_slides(&mut cursor, slides)?;
     Ok(cursor.into_inner())
 }
 
@@ -104,23 +109,10 @@ pub fn write_minimal_pptx_file(output_path: &Path) -> Result<()> {
     write_bytes_to_file(output_path, &bytes)
 }
 
-/// Converts one or more SVG slides into a 16:9 PPTX archive with native DrawingML shapes,
-/// embedded images, gradients, and speaker notes.
-pub fn build_pptx_from_svgs(slides: &[SlideInput]) -> Result<Vec<u8>> {
-    build_pptx_from_svgs_with_base(slides, None)
-}
-
-/// Converts SVG slides into a 16:9 PPTX archive, optionally allowing local `<image>` files
-/// strictly within `allowed_base_dir`.
-pub fn build_pptx_from_svgs_with_base(
-    slides: &[SlideInput],
-    allowed_base_dir: Option<&Path>,
-) -> Result<Vec<u8>> {
-    build_pptx_from_svgs_with_options(slides, allowed_base_dir, false)
-}
-
-/// Converts SVG slides into a 16:9 PPTX archive with optional native PowerPoint charts.
-pub fn build_pptx_from_svgs_with_options(
+/// Converts SVG slides into a 16:9 PPTX archive with native DrawingML shapes, embedded images,
+/// gradients, and speaker notes. Local `<image>` files are embedded only when strictly inside
+/// `allowed_base_dir`; `native_charts` turns chart marker groups into native PowerPoint charts.
+pub fn build_pptx_from_svgs(
     slides: &[SlideInput],
     allowed_base_dir: Option<&Path>,
     native_charts: bool,
@@ -132,7 +124,7 @@ pub fn build_pptx_from_svgs_with_options(
     let mut prepared = Vec::with_capacity(slides.len());
     let mut next_chart_index = 1usize;
     for (idx, slide) in slides.iter().enumerate() {
-        let converted = svg_to_slide_with_options(
+        let converted = svg_to_slide(
             &slide.svg,
             idx + 1,
             allowed_base_dir,
@@ -146,32 +138,21 @@ pub fn build_pptx_from_svgs_with_options(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
-        prepared.push(PreparedSlide {
-            xml: converted.xml,
-            images: converted.images,
-            hyperlinks: converted.hyperlinks,
-            charts: converted.charts,
-            notes,
-        });
+        prepared.push(PreparedSlide { converted, notes });
     }
 
     let mut cursor = Cursor::new(Vec::new());
-    write_pptx_with_prepared_slides(&mut cursor, &prepared)?;
+    write_pptx_with_prepared_slides(&mut cursor, prepared)?;
     Ok(cursor.into_inner())
 }
 
-/// Converts SVG slides to a 16:9 PPTX file and writes it to `output_path`.
-pub fn write_pptx_from_svgs(slides: &[SlideInput], output_path: &Path) -> Result<()> {
-    write_pptx_from_svgs_with_options(slides, output_path, false)
-}
-
 /// Converts SVG slides to a 16:9 PPTX file with optional native charts and writes it to `output_path`.
-pub fn write_pptx_from_svgs_with_options(
+pub fn write_pptx_from_svgs(
     slides: &[SlideInput],
     output_path: &Path,
     native_charts: bool,
 ) -> Result<()> {
-    let bytes = build_pptx_from_svgs_with_options(slides, None, native_charts)?;
+    let bytes = build_pptx_from_svgs(slides, None, native_charts)?;
     write_bytes_to_file(output_path, &bytes)
 }
 
@@ -247,6 +228,46 @@ pub fn ensure_slides_valid(slides: &[SlideWithRevision]) -> Result<()> {
     Ok(())
 }
 
+fn project_dir_for_export(store: &Store, project_id: &str) -> Result<Option<String>> {
+    let project = store
+        .get_project(project_id)?
+        .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
+    Ok(project.project_dir)
+}
+
+/// Loads a project's slides for export, refusing if any slide is invalid (fail-closed).
+fn exportable_slides(
+    store: &Store,
+    project_id: &str,
+) -> Result<(Vec<SlideWithRevision>, Vec<SlideInput>)> {
+    let slides = store.list_slides(project_id)?;
+    ensure_slides_valid(&slides)?;
+    let inputs = slides
+        .iter()
+        .map(|item| SlideInput {
+            svg: item.revision.svg_content.clone(),
+            speaker_notes: item.revision.speaker_notes.clone(),
+        })
+        .collect();
+    Ok((slides, inputs))
+}
+
+fn record_export(
+    store: &Store,
+    project_id: &str,
+    export_dir: String,
+    output_path: String,
+    slides: &[SlideWithRevision],
+) -> Result<ExportRecord> {
+    store.record_export(RecordExportInput {
+        project_id: project_id.to_string(),
+        export_dir,
+        output_path,
+        slide_count: slides.len() as i64,
+        revision_snapshot_json: build_revision_snapshot_json(slides),
+    })
+}
+
 /// Shared export helper: validates all slides (fail-closed), builds PPTX bytes, and records history.
 pub fn export_project_to_bytes(
     store: &Store,
@@ -254,70 +275,35 @@ pub fn export_project_to_bytes(
     export_dir_label: &str,
     output_path_label: &str,
 ) -> Result<(Vec<u8>, ExportRecord)> {
-    let project = store
-        .get_project(project_id)?
-        .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
-    let slides = store.list_slides(project_id)?;
-    ensure_slides_valid(&slides)?;
-
-    let inputs: Vec<SlideInput> = slides
-        .iter()
-        .map(|item| SlideInput {
-            svg: item.revision.svg_content.clone(),
-            speaker_notes: item.revision.speaker_notes.clone(),
-        })
-        .collect();
-
-    let base_dir = project.project_dir.as_deref().map(Path::new);
-    let bytes = build_pptx_from_svgs_with_base(&inputs, base_dir)?;
-    let snapshot_json = build_revision_snapshot_json(&slides);
-
-    let record = store.record_export(RecordExportInput {
-        project_id: project_id.to_string(),
-        export_dir: export_dir_label.to_string(),
-        output_path: output_path_label.to_string(),
-        slide_count: slides.len() as i64,
-        revision_snapshot_json: snapshot_json,
-    })?;
-
+    let project_dir = project_dir_for_export(store, project_id)?;
+    let (slides, inputs) = exportable_slides(store, project_id)?;
+    let bytes = build_pptx_from_svgs(&inputs, project_dir.as_deref().map(Path::new), false)?;
+    let record = record_export(
+        store,
+        project_id,
+        export_dir_label.to_string(),
+        output_path_label.to_string(),
+        &slides,
+    )?;
     Ok((bytes, record))
 }
 
-/// Shared export helper: validates output path & slides, writes PPTX to disk, and records history.
+/// Shared export helper: validates output path & slides, writes PPTX to disk (optionally with
+/// native charts, or appended to a base PPTX), and records history.
 pub fn export_project_to_file(
-    store: &Store,
-    project_id: &str,
-    raw_output_path: &str,
-) -> Result<ExportRecord> {
-    export_project_to_file_with_options(store, project_id, raw_output_path, false)
-}
-
-/// Shared export helper with optional native PowerPoint charts and optional base PPTX roundtrip.
-pub fn export_project_to_file_with_roundtrip(
     store: &Store,
     project_id: &str,
     raw_output_path: &str,
     native_charts: bool,
     raw_base_pptx: Option<&str>,
 ) -> Result<ExportRecord> {
-    let project = store
-        .get_project(project_id)?
-        .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
-    let safe_path = validate_export_output_path(raw_output_path, project.project_dir.as_deref())?;
-    let slides = store.list_slides(project_id)?;
-    ensure_slides_valid(&slides)?;
-
-    let inputs: Vec<SlideInput> = slides
-        .iter()
-        .map(|item| SlideInput {
-            svg: item.revision.svg_content.clone(),
-            speaker_notes: item.revision.speaker_notes.clone(),
-        })
-        .collect();
-    let base_dir = project.project_dir.as_deref().map(Path::new);
+    let project_dir = project_dir_for_export(store, project_id)?;
+    let safe_path = validate_export_output_path(raw_output_path, project_dir.as_deref())?;
+    let (slides, inputs) = exportable_slides(store, project_id)?;
+    let base_dir = project_dir.as_deref().map(Path::new);
 
     if let Some(raw_base) = raw_base_pptx.filter(|s| !s.trim().is_empty()) {
-        let safe_base = validate_export_output_path(raw_base, project.project_dir.as_deref())?;
+        let safe_base = validate_export_output_path(raw_base, project_dir.as_deref())?;
         roundtrip_pptx_file(
             &safe_base,
             &safe_path,
@@ -329,7 +315,7 @@ pub fn export_project_to_file_with_roundtrip(
             },
         )?;
     } else {
-        let bytes = build_pptx_from_svgs_with_options(&inputs, base_dir, native_charts)?;
+        let bytes = build_pptx_from_svgs(&inputs, base_dir, native_charts)?;
         write_bytes_to_file(&safe_path, &bytes)?;
     }
 
@@ -337,25 +323,13 @@ pub fn export_project_to_file_with_roundtrip(
         .parent()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let record = store.record_export(RecordExportInput {
-        project_id: project_id.to_string(),
+    record_export(
+        store,
+        project_id,
         export_dir,
-        output_path: safe_path.display().to_string(),
-        slide_count: slides.len() as i64,
-        revision_snapshot_json: build_revision_snapshot_json(&slides),
-    })?;
-
-    Ok(record)
-}
-
-/// Shared export helper with optional native PowerPoint charts.
-pub fn export_project_to_file_with_options(
-    store: &Store,
-    project_id: &str,
-    raw_output_path: &str,
-    native_charts: bool,
-) -> Result<ExportRecord> {
-    export_project_to_file_with_roundtrip(store, project_id, raw_output_path, native_charts, None)
+        safe_path.display().to_string(),
+        &slides,
+    )
 }
 
 fn build_revision_snapshot_json(slides: &[SlideWithRevision]) -> String {
@@ -390,7 +364,7 @@ fn write_bytes_to_file(output_path: &Path, bytes: &[u8]) -> Result<()> {
 
 fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
     writer: W,
-    slides: &[PreparedSlide],
+    slides: Vec<PreparedSlide>,
 ) -> Result<()> {
     let slide_count = slides.len();
     let notes_indices: Vec<usize> = slides
@@ -402,23 +376,17 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
 
     let mut media_types: BTreeMap<&'static str, &'static str> = BTreeMap::new();
     let mut chart_indices: Vec<usize> = Vec::new();
-    for slide in slides {
-        for img in &slide.images {
+    for slide in &slides {
+        for img in &slide.converted.images {
             media_types.insert(img.extension, img.content_type);
         }
-        for chart in &slide.charts {
+        for chart in &slide.converted.charts {
             chart_indices.push(chart.chart_index);
         }
     }
     if !chart_indices.is_empty() {
-        media_types.insert(
-            "xlsx",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        );
+        media_types.insert("xlsx", CT_XLSX);
     }
-
-    let mut zip = ZipWriter::new(writer);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         (
@@ -485,43 +453,30 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
         ));
     }
 
-    for (idx, slide) in slides.iter().enumerate() {
+    for (idx, PreparedSlide { converted, notes }) in slides.into_iter().enumerate() {
         let num = idx + 1;
-        entries.push((format!("ppt/slides/slide{num}.xml"), slide.xml.clone()));
-        entries.push((
-            format!("ppt/slides/_rels/slide{num}.xml.rels"),
-            slide_rels_xml(
-                num,
-                slide.notes.is_some(),
-                &slide.images,
-                &slide.hyperlinks,
-                &slide.charts,
-            )?,
-        ));
+        let notes_target = notes
+            .as_ref()
+            .map(|_| format!("../notesSlides/notesSlide{num}.xml"));
+        let rels = slide_rels_xml(
+            "../slideLayouts/slideLayout1.xml",
+            notes_target.as_deref(),
+            &converted.images,
+            &converted.hyperlinks,
+            &converted.charts,
+        )?;
+        entries.push((format!("ppt/slides/slide{num}.xml"), converted.xml));
+        entries.push((format!("ppt/slides/_rels/slide{num}.xml.rels"), rels));
 
-        for img in &slide.images {
-            entries.push((format!("ppt/media/{}", img.media_name), img.bytes.clone()));
+        for img in converted.images {
+            entries.push((format!("ppt/media/{}", img.media_name), img.bytes));
         }
 
-        for chart in &slide.charts {
-            entries.push((
-                format!("ppt/charts/chart{}.xml", chart.chart_index),
-                chart.chart_xml.clone(),
-            ));
-            entries.push((
-                format!("ppt/charts/_rels/chart{}.xml.rels", chart.chart_index),
-                chart_rels_xml(chart.chart_index)?,
-            ));
-            entries.push((
-                format!(
-                    "ppt/embeddings/Microsoft_Excel_Worksheet{}.xlsx",
-                    chart.chart_index
-                ),
-                chart.xlsx_bytes.clone(),
-            ));
+        for chart in converted.charts {
+            entries.extend(chart_part_entries(chart)?);
         }
 
-        if let Some(notes_text) = &slide.notes {
+        if let Some(notes_text) = &notes {
             entries.push((
                 format!("ppt/notesSlides/notesSlide{num}.xml"),
                 notes_slide_xml(notes_text)?,
@@ -534,16 +489,24 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
     }
 
     verify_pptx_package(&entries).context("OOXML postflight verification failed")?;
+    write_zip_entries(writer, &entries, "failed to finalize PPTX zip archive")
+}
 
+/// Writes `entries` as a Deflate-compressed zip; `finish_context` labels a finalize failure.
+pub(crate) fn write_zip_entries<W: Write + std::io::Seek>(
+    writer: W,
+    entries: &[(String, Vec<u8>)],
+    finish_context: &'static str,
+) -> Result<()> {
+    let mut zip = ZipWriter::new(writer);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (path, content) in entries {
-        zip.start_file(&path, options)
+        zip.start_file(path, options)
             .with_context(|| format!("failed to start zip entry {path}"))?;
-        zip.write_all(&content)
+        zip.write_all(content)
             .with_context(|| format!("failed to write zip entry {path}"))?;
     }
-
-    zip.finish()
-        .context("failed to finalize PPTX zip archive")?;
+    zip.finish().context(finish_context)?;
     Ok(())
 }
 
@@ -567,32 +530,7 @@ fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
             roxmltree::Document::parse(xml).with_context(|| format!("{path}: invalid XML"))?;
 
         if path.ends_with(".rels") {
-            let mut seen_ids = HashSet::new();
-            let mut resolved_list = Vec::new();
-            for node in doc
-                .descendants()
-                .filter(|n| n.tag_name().name() == "Relationship")
-            {
-                if let Some(id) = node.attribute("Id")
-                    && !seen_ids.insert(id)
-                {
-                    anyhow::bail!("{path}: duplicate Relationship Id {id:?}");
-                }
-                if node.attribute("TargetMode") == Some("External") {
-                    continue;
-                }
-                let target = node
-                    .attribute("Target")
-                    .ok_or_else(|| anyhow::anyhow!("{path}: Relationship missing Target"))?;
-                let resolved = resolve_ooxml_rel_target(path, target);
-                if !paths.contains(resolved.as_str()) {
-                    anyhow::bail!(
-                        "{path}: dangling relationship target {target:?} -> {resolved:?}"
-                    );
-                }
-                resolved_list.push(resolved);
-            }
-            rels_targets.insert(path.as_str(), resolved_list);
+            rels_targets.insert(path.as_str(), verify_rels(path, &doc, &paths)?);
             continue;
         }
 
@@ -816,6 +754,39 @@ fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
     Ok(())
 }
 
+/// Checks a `.rels` part for duplicate Ids and dangling internal targets, returning the
+/// resolved package paths of its internal targets.
+fn verify_rels(
+    path: &str,
+    doc: &roxmltree::Document<'_>,
+    paths: &HashSet<&str>,
+) -> Result<Vec<String>> {
+    let mut seen_ids = HashSet::new();
+    let mut resolved_list = Vec::new();
+    for node in doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "Relationship")
+    {
+        if let Some(id) = node.attribute("Id")
+            && !seen_ids.insert(id)
+        {
+            bail!("{path}: duplicate Relationship Id {id:?}");
+        }
+        if node.attribute("TargetMode") == Some("External") {
+            continue;
+        }
+        let target = node
+            .attribute("Target")
+            .ok_or_else(|| anyhow!("{path}: Relationship missing Target"))?;
+        let resolved = resolve_ooxml_rel_target(path, target);
+        if !paths.contains(resolved.as_str()) {
+            bail!("{path}: dangling relationship target {target:?} -> {resolved:?}");
+        }
+        resolved_list.push(resolved);
+    }
+    Ok(resolved_list)
+}
+
 fn verify_embedded_xlsx(path: &str, bytes: &[u8]) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .with_context(|| format!("{path}: invalid embedded xlsx zip"))?;
@@ -880,7 +851,7 @@ fn resolve_ooxml_rel_target(rels_path: &str, target: &str) -> String {
     parts.join("/")
 }
 
-fn new_xml_writer() -> Result<Writer<Cursor<Vec<u8>>>> {
+pub(crate) fn new_xml_writer() -> Result<Writer<Cursor<Vec<u8>>>> {
     let mut writer = Writer::new(Cursor::new(Vec::new()));
     writer.write_event(Event::Decl(BytesDecl::new(
         "1.0",
@@ -890,7 +861,7 @@ fn new_xml_writer() -> Result<Writer<Cursor<Vec<u8>>>> {
     Ok(writer)
 }
 
-fn write_relationships(rels: &[(&str, &str, &str)]) -> Result<Vec<u8>> {
+pub(crate) fn write_relationships(rels: &[(&str, &str, &str)]) -> Result<Vec<u8>> {
     let ext: Vec<(&str, &str, &str, Option<&str>)> = rels
         .iter()
         .map(|&(id, rel_type, target)| (id, rel_type, target, None))
@@ -992,10 +963,7 @@ fn content_types_xml(
     ];
 
     for i in 1..=slide_count {
-        overrides.push((
-            format!("/ppt/slides/slide{i}.xml"),
-            "application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
-        ));
+        overrides.push((format!("/ppt/slides/slide{i}.xml"), CT_SLIDE));
     }
 
     if !notes_indices.is_empty() {
@@ -1016,10 +984,7 @@ fn content_types_xml(
     }
 
     for &i in chart_indices {
-        overrides.push((
-            format!("/ppt/charts/chart{i}.xml"),
-            "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
-        ));
+        overrides.push((format!("/ppt/charts/chart{i}.xml"), CT_CHART));
     }
 
     for (part_name, content_type) in overrides {
@@ -1110,61 +1075,65 @@ fn notes_master_rels_xml() -> Result<Vec<u8>> {
     write_relationships(&[("rId1", REL_THEME, "../theme/theme2.xml")])
 }
 
-fn slide_rels_xml(
-    slide_num: usize,
-    has_notes: bool,
+/// Relationships of one slide: layout (`rId1`), optional notes (`rId2`), then images,
+/// external hyperlinks and charts with their own rel IDs.
+pub(crate) fn slide_rels_xml(
+    layout_target: &str,
+    notes_target: Option<&str>,
     images: &[EmbeddedImage],
     hyperlinks: &[ExternalHyperlink],
     charts: &[EmbeddedChart],
 ) -> Result<Vec<u8>> {
-    let mut owned: Vec<(String, &'static str, String, Option<&'static str>)> = vec![(
-        "rId1".to_string(),
-        REL_SLIDE_LAYOUT,
-        "../slideLayouts/slideLayout1.xml".to_string(),
-        None,
-    )];
-
-    if has_notes {
-        owned.push((
-            "rId2".to_string(),
-            REL_NOTES_SLIDE,
-            format!("../notesSlides/notesSlide{slide_num}.xml"),
-            None,
-        ));
+    let mut owned: Vec<(&str, &'static str, String, Option<&'static str>)> =
+        vec![("rId1", REL_SLIDE_LAYOUT, layout_target.to_string(), None)];
+    if let Some(notes) = notes_target {
+        owned.push(("rId2", REL_NOTES_SLIDE, notes.to_string(), None));
     }
-
     for img in images {
         owned.push((
-            img.rel_id.clone(),
+            &img.rel_id,
             REL_IMAGE,
             format!("../media/{}", img.media_name),
             None,
         ));
     }
-
     for link in hyperlinks {
         owned.push((
-            link.rel_id.clone(),
+            &link.rel_id,
             REL_HYPERLINK,
             link.target_url.clone(),
             Some("External"),
         ));
     }
-
     for chart in charts {
         owned.push((
-            chart.rel_id.clone(),
+            &chart.rel_id,
             REL_CHART,
             format!("../charts/chart{}.xml", chart.chart_index),
             None,
         ));
     }
-
     let borrowed: Vec<(&str, &str, &str, Option<&str>)> = owned
         .iter()
-        .map(|(id, rel_type, target, mode)| (id.as_str(), *rel_type, target.as_str(), *mode))
+        .map(|(id, rel_type, target, mode)| (*id, *rel_type, target.as_str(), *mode))
         .collect();
     write_relationships_ext(&borrowed)
+}
+
+/// The three package parts of an embedded chart: chart XML, its rels, and the workbook.
+pub(crate) fn chart_part_entries(chart: EmbeddedChart) -> Result<[(String, Vec<u8>); 3]> {
+    let n = chart.chart_index;
+    Ok([
+        (format!("ppt/charts/chart{n}.xml"), chart.chart_xml),
+        (
+            format!("ppt/charts/_rels/chart{n}.xml.rels"),
+            chart_rels_xml(n)?,
+        ),
+        (
+            format!("ppt/embeddings/Microsoft_Excel_Worksheet{n}.xlsx"),
+            chart.xlsx_bytes,
+        ),
+    ])
 }
 
 fn notes_slide_rels_xml(slide_num: usize) -> Result<Vec<u8>> {
@@ -1365,10 +1334,6 @@ fn notes_master_xml() -> String {
 <p:notesMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="1143000"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="4572000"/><a:ext cx="5486400" cy="3886200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0"/><a:lstStyle/><a:p><a:endParaRPr lang="ja-JP"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:notesStyle/></p:notesMaster>"#.to_string()
 }
 
-fn blank_slide_xml() -> Result<Vec<u8>> {
-    svg_to_slide_xml(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"/>"#)
-}
-
 fn core_props_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>rust-pptx Presentation</dc:title><dc:creator>rust-pptx</dc:creator><cp:revision>1</cp:revision></cp:coreProperties>"#.to_string()
@@ -1484,7 +1449,7 @@ mod tests {
             },
         ];
 
-        let bytes = build_pptx_from_svgs(&slides).expect("build multi-slide pptx");
+        let bytes = build_pptx_from_svgs(&slides, None, false).expect("build multi-slide pptx");
         let mut archive = assert_all_xml_well_formed(bytes);
         assert_eq!(archive.len(), 18);
 
@@ -1529,7 +1494,8 @@ mod tests {
             speaker_notes: Some("1行目の発表者ノート\n2行目の補足".to_string()),
         }];
 
-        let bytes = build_pptx_from_svgs(&slides).expect("build pptx with image and notes");
+        let bytes =
+            build_pptx_from_svgs(&slides, None, false).expect("build pptx with image and notes");
         let mut archive = assert_all_xml_well_formed(bytes);
 
         // Verify media entry
@@ -1664,8 +1630,7 @@ mod tests {
             },
         ];
 
-        let bytes = build_pptx_from_svgs_with_options(&slides, None, true)
-            .expect("build native charts pptx");
+        let bytes = build_pptx_from_svgs(&slides, None, true).expect("build native charts pptx");
         let mut archive = assert_all_xml_well_formed(bytes);
 
         for i in 1..=4 {

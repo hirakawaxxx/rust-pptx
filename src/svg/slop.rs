@@ -4,12 +4,11 @@
 //! 3. Typography: `generic_font_only`
 
 use std::collections::BTreeSet;
-use std::str::FromStr;
 
 use roxmltree::{Document, Node};
-use svgtypes::Color;
 
 use super::validator::{ValidationError, ViewBox};
+use super::{attr_num, parse_rgb};
 
 const AI_BUZZWORDS: &[&str] = &[
     "シームレス",
@@ -121,26 +120,18 @@ pub(crate) fn collect_slop_warnings(
 
                 if !reported_copy_fragment && is_ai_copy_fragment(&text, is_heading) {
                     reported_copy_fragment = true;
-                    warnings.push(ValidationError {
-                        code: "ai_copy_fragment".to_string(),
-                        message: format!(
+                    warnings.push(ValidationError::new("ai_copy_fragment", format!(
                             "copywriting-style slogan/fragment detected ('{}'); state the concrete subject and fact instead",
                             text.chars().take(28).collect::<String>()
-                        ),
-                        element: Some("text".to_string()),
-                    });
+                        ), Some("text")));
                 }
 
                 if !reported_pause_comma && is_heading && has_slide_pause_comma(&text) {
                     reported_pause_comma = true;
-                    warnings.push(ValidationError {
-                        code: "slide_pause_comma".to_string(),
-                        message: format!(
+                    warnings.push(ValidationError::new("slide_pause_comma", format!(
                             "unnecessary pause comma '、' in slide heading ('{}'); remove filler commas for single-glance readability",
                             text.chars().take(28).collect::<String>()
-                        ),
-                        element: Some("text".to_string()),
-                    });
+                        ), Some("text")));
                 }
             }
             _ => {}
@@ -150,13 +141,9 @@ pub(crate) fn collect_slop_warnings(
     // 1. card_overload
     let max_same_size_cards = max_matching_rect_group(&card_dims);
     if rounded_cards >= 4 || max_same_size_cards >= 3 {
-        warnings.push(ValidationError {
-            code: "card_overload".to_string(),
-            message: format!(
+        warnings.push(ValidationError::new("card_overload", format!(
                 "card grid overload detected (rounded_cards={rounded_cards}, identical_size_cards={max_same_size_cards}); prefer whitespace, alignment, and hairline dividers over boxed cards"
-            ),
-            element: Some("rect".to_string()),
-        });
+            ), Some("rect")));
     }
 
     // 2. flat_hierarchy
@@ -165,72 +152,48 @@ pub(crate) fn collect_slop_warnings(
         let max_fs = *font_sizes.last().unwrap_or(&16.0);
         let median_fs = font_sizes[font_sizes.len() / 2];
         if median_fs > 0.0 && (max_fs / median_fs) < 1.6 {
-            warnings.push(ValidationError {
-                code: "flat_hierarchy".to_string(),
-                message: format!(
+            warnings.push(ValidationError::new("flat_hierarchy", format!(
                     "weak typographic hierarchy (max {max_fs:.0}px vs median {median_fs:.0}px, ratio {:.2}x < 1.6x); establish a clear focal point, e.g. raise the main heading to >= {:.0}px or shrink body text",
                     max_fs / median_fs,
                     (median_fs * 1.6).ceil()
-                ),
-                element: Some("text".to_string()),
-            });
+                ), Some("text")));
         }
     }
 
     // 3. text_wall
     if weighted_chars > 220.0 {
-        warnings.push(ValidationError {
-            code: "text_wall".to_string(),
-            message: format!(
+        warnings.push(ValidationError::new("text_wall", format!(
                 "high slide text density (~{:.0} CJK-equivalent chars > 220); trim slide copy and move detail into speaker_notes",
                 weighted_chars
-            ),
-            element: Some("text".to_string()),
-        });
+            ), Some("text")));
     }
 
     // 4. color_noise
     if chromatic_colors.len() >= 4 || gradient_count >= 2 {
-        warnings.push(ValidationError {
-            code: "color_noise".to_string(),
-            message: format!(
+        warnings.push(ValidationError::new("color_noise", format!(
                 "excessive color/gradient decoration ({} chromatic colors, {} gradients); keep 90% neutral and limit accents to 1-2 colors",
                 chromatic_colors.len(),
                 gradient_count
-            ),
-            element: None,
-        });
+            ), None));
     }
 
     // 5. emoji_clutter
     if found_emoji {
-        warnings.push(ValidationError {
-            code: "emoji_clutter".to_string(),
-            message: "emoji detected in slide text; use bundled vector icons (<use href=\"#icon-...\"/>) instead".to_string(),
-            element: Some("text".to_string()),
-        });
+        warnings.push(ValidationError::new("emoji_clutter", "emoji detected in slide text; use bundled vector icons (<use href=\"#icon-...\"/>) instead", Some("text")));
     }
 
     // 6. ai_buzzword
     if !found_buzzwords.is_empty() {
         let joined: Vec<&str> = found_buzzwords.into_iter().collect();
-        warnings.push(ValidationError {
-            code: "ai_buzzword".to_string(),
-            message: format!(
+        warnings.push(ValidationError::new("ai_buzzword", format!(
                 "AI cliché / vague buzzword detected ({}); replace with concrete facts or plain wording",
                 joined.join(", ")
-            ),
-            element: Some("text".to_string()),
-        });
+            ), Some("text")));
     }
 
     // 7. generic_font_only
     if text_count >= 3 && specific_font_count == 0 {
-        warnings.push(ValidationError {
-            code: "generic_font_only".to_string(),
-            message: "all <text> elements rely on unspecified or generic 'sans-serif' font; specify intentional font pairing (e.g. Noto Sans JP / Helvetica Neue / JetBrains Mono)".to_string(),
-            element: Some("text".to_string()),
-        });
+        warnings.push(ValidationError::new("generic_font_only", "all <text> elements rely on unspecified or generic 'sans-serif' font; specify intentional font pairing (e.g. Noto Sans JP / Helvetica Neue / JetBrains Mono)", Some("text")));
     }
 }
 
@@ -241,11 +204,6 @@ fn inside_metadata_or_marker(node: Node<'_, '_>) -> bool {
                 || super::chart::is_chart_marker_group(a)
                 || super::table::is_table_marker_group(a))
     })
-}
-
-fn attr_num(node: Node<'_, '_>, name: &str) -> Option<f64> {
-    let raw = node.attribute(name)?.trim();
-    raw.strip_suffix("px").unwrap_or(raw).parse::<f64>().ok()
 }
 
 fn inherited_font_family<'a>(node: Node<'a, 'a>) -> Option<&'a str> {
@@ -260,16 +218,6 @@ fn collect_element_text(node: Node<'_, '_>) -> String {
         .collect::<String>()
         .trim()
         .to_string()
-}
-
-fn parse_rgb(raw: &str) -> Option<(u8, u8, u8)> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("none") || trimmed.starts_with("url(") {
-        return None;
-    }
-    Color::from_str(trimmed)
-        .ok()
-        .map(|c| (c.red, c.green, c.blue))
 }
 
 fn is_chromatic((r, g, b): (u8, u8, u8)) -> bool {

@@ -1,10 +1,9 @@
-use std::str::FromStr;
-
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use roxmltree::Document;
 use serde::{Deserialize, Serialize};
-use svgtypes::Color;
+
+use super::{attr_num, parse_rgb};
 
 use crate::store::ValidationStatus;
 
@@ -49,6 +48,22 @@ pub struct ValidationError {
     pub element: Option<String>,
 }
 
+impl ValidationError {
+    pub fn new(code: &str, message: impl Into<String>, element: Option<&str>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            element: element.map(str::to_string),
+        }
+    }
+}
+
+impl std::fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ValidationReport {
     pub valid: bool,
@@ -64,6 +79,14 @@ impl ValidationReport {
         } else {
             ValidationStatus::Invalid
         }
+    }
+
+    /// The errors as the JSON stored with a slide revision; `None` when there are none.
+    pub fn errors_json(&self) -> serde_json::Result<Option<String>> {
+        if self.errors.is_empty() {
+            return Ok(None);
+        }
+        serde_json::to_string(&self.errors).map(Some)
     }
 }
 
@@ -86,22 +109,22 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
                 if !saw_root {
                     saw_root = true;
                     if local_name != "svg" {
-                        errors.push(ValidationError {
-                            code: "invalid_root_element".to_string(),
-                            message: format!("root element must be <svg>, found <{raw_name}>"),
-                            element: Some(raw_name.clone()),
-                        });
+                        errors.push(ValidationError::new(
+                            "invalid_root_element",
+                            format!("root element must be <svg>, found <{raw_name}>"),
+                            Some(&raw_name),
+                        ));
                     } else {
                         view_box = inspect_root_viewbox(e, &mut errors);
                     }
                 } else if !ALLOWED_ELEMENTS.contains(&local_name) {
-                    errors.push(ValidationError {
-                        code: "disallowed_element".to_string(),
-                        message: format!(
+                    errors.push(ValidationError::new(
+                        "disallowed_element",
+                        format!(
                             "element <{raw_name}> is not allowed by the MVP ppt-master SVG contract"
                         ),
-                        element: Some(raw_name.clone()),
-                    });
+                        Some(&raw_name),
+                    ));
                 }
 
                 inspect_attributes(e, &raw_name, &mut errors);
@@ -109,11 +132,11 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
             Ok(Event::Eof) => break,
             Ok(_) => {}
             Err(err) => {
-                errors.push(ValidationError {
-                    code: "xml_parse_error".to_string(),
-                    message: format!("malformed XML: {err}"),
-                    element: None,
-                });
+                errors.push(ValidationError::new(
+                    "xml_parse_error",
+                    format!("malformed XML: {err}"),
+                    None,
+                ));
                 break;
             }
         }
@@ -121,11 +144,11 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
     }
 
     if !saw_root && errors.is_empty() {
-        errors.push(ValidationError {
-            code: "empty_document".to_string(),
-            message: "SVG document has no root element".to_string(),
-            element: None,
-        });
+        errors.push(ValidationError::new(
+            "empty_document",
+            "SVG document has no root element",
+            None,
+        ));
     }
 
     if errors.is_empty() {
@@ -135,11 +158,11 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
     if errors.is_empty()
         && let Err(err) = super::parse_svg(svg)
     {
-        errors.push(ValidationError {
-            code: "usvg_parse_error".to_string(),
-            message: format!("failed to parse SVG with usvg: {err}"),
-            element: None,
-        });
+        errors.push(ValidationError::new(
+            "usvg_parse_error",
+            format!("failed to parse SVG with usvg: {err}"),
+            None,
+        ));
     }
 
     let warnings = match (errors.is_empty(), view_box) {
@@ -165,28 +188,24 @@ fn validate_chart_markers(svg: &str, errors: &mut Vec<ValidationError>) {
                 super::chart::is_chart_marker_group(p) || super::table::is_table_marker_group(p)
             });
             if !in_allowed_group {
-                errors.push(ValidationError {
-                    code: "disallowed_metadata_location".to_string(),
-                    message: "<metadata> is only allowed directly inside <g data-pptx-replace-with=\"chart|table\">".to_string(),
-                    element: Some("metadata".to_string()),
-                });
+                errors.push(ValidationError::new("disallowed_metadata_location", "<metadata> is only allowed directly inside <g data-pptx-replace-with=\"chart|table\">", Some("metadata")));
             }
         } else if super::chart::is_chart_marker_group(node)
             && let Err(msg) = super::chart::parse_and_validate_chart_group(node)
         {
-            errors.push(ValidationError {
-                code: "invalid_chart_metadata".to_string(),
-                message: msg,
-                element: Some("g".to_string()),
-            });
+            errors.push(ValidationError::new(
+                "invalid_chart_metadata",
+                msg,
+                Some("g"),
+            ));
         } else if super::table::is_table_marker_group(node)
             && let Err(msg) = super::table::parse_and_validate_table_group(node)
         {
-            errors.push(ValidationError {
-                code: "invalid_table_metadata".to_string(),
-                message: msg,
-                element: Some("g".to_string()),
-            });
+            errors.push(ValidationError::new(
+                "invalid_table_metadata",
+                msg,
+                Some("g"),
+            ));
         }
     }
 }
@@ -212,7 +231,7 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                 if !found_bg
                     && w >= vb.width * 0.8
                     && h >= vb.height * 0.8
-                    && let Some(fill) = node.attribute("fill").and_then(parse_hex_or_css_rgb)
+                    && let Some(fill) = node.attribute("fill").and_then(parse_rgb)
                 {
                     bg_rgb = fill;
                     found_bg = true;
@@ -222,41 +241,35 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                     && !has_ancestor_transform(node)
                     && is_out_of_viewbox(x, y, x + w, y + h, vb)
                 {
-                    warnings.push(ValidationError {
-                        code: "canvas_overflow".to_string(),
-                        message: format!(
+                    warnings.push(ValidationError::new(
+                        "canvas_overflow",
+                        format!(
                             "<rect> ({x:.0},{y:.0} {}x{}) extends outside viewBox",
                             w.round(),
                             h.round()
                         ),
-                        element: Some("rect".to_string()),
-                    });
+                        Some("rect"),
+                    ));
                 }
             }
             "text" | "tspan" => {
                 if let Some(fs) = attr_num(node, "font-size")
                     && fs < 12.0
                 {
-                    warnings.push(ValidationError {
-                        code: "small_font_size".to_string(),
-                        message: format!(
-                            "<{tag}> font-size {fs}px is below recommended minimum (12px)"
-                        ),
-                        element: Some(tag.to_string()),
-                    });
+                    warnings.push(ValidationError::new(
+                        "small_font_size",
+                        format!("<{tag}> font-size {fs}px is below recommended minimum (12px)"),
+                        Some(tag),
+                    ));
                 }
                 if tag == "text" {
                     let fs = attr_num(node, "font-size").unwrap_or(16.0);
-                    if let Some(fill) = node.attribute("fill").and_then(parse_hex_or_css_rgb) {
+                    if let Some(fill) = node.attribute("fill").and_then(parse_rgb) {
                         let ratio = contrast_ratio(fill, bg_rgb);
                         if ratio < 3.0 {
-                            warnings.push(ValidationError {
-                                code: "low_contrast".to_string(),
-                                message: format!(
+                            warnings.push(ValidationError::new("low_contrast", format!(
                                     "<text> contrast ratio {ratio:.2}:1 against slide background is below 3.0:1"
-                                ),
-                                element: Some("text".to_string()),
-                            });
+                                ), Some("text")));
                         }
                     }
 
@@ -284,14 +297,14 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                         let bottom = top + (lines.len() as f64) * fs * 1.25;
 
                         if is_out_of_viewbox(left, top, right, bottom, vb) {
-                            warnings.push(ValidationError {
-                                code: "canvas_overflow".to_string(),
-                                message: format!(
+                            warnings.push(ValidationError::new(
+                                "canvas_overflow",
+                                format!(
                                     "<text> '{}' may extend outside viewBox",
                                     first_line.chars().take(24).collect::<String>()
                                 ),
-                                element: Some("text".to_string()),
-                            });
+                                Some("text"),
+                            ));
                         }
 
                         if let Some((bx, by, bw, bh)) = nearest_pptx_bounds(node) {
@@ -301,14 +314,10 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                                 || right > bx + bw + PAD
                                 || bottom > by + bh + PAD
                             {
-                                warnings.push(ValidationError {
-                                    code: "bounds_overflow".to_string(),
-                                    message: format!(
+                                warnings.push(ValidationError::new("bounds_overflow", format!(
                                         "<text> '{}' may overflow data-pptx-bounds ({bx} {by} {bw} {bh})",
                                         first_line.chars().take(24).collect::<String>()
-                                    ),
-                                    element: Some("text".to_string()),
-                                });
+                                    ), Some("text")));
                             }
                         }
 
@@ -316,15 +325,15 @@ fn collect_quality_warnings(svg: &str, vb: ViewBox) -> Vec<ValidationError> {
                             let iw = right.min(*ox2) - left.max(*ox1);
                             let ih = bottom.min(*oy2) - top.max(*oy1);
                             if iw > 4.0 && ih > 4.0 {
-                                warnings.push(ValidationError {
-                                    code: "text_overlap".to_string(),
-                                    message: format!(
+                                warnings.push(ValidationError::new(
+                                    "text_overlap",
+                                    format!(
                                         "<text> '{}' overlaps with '{}'",
                                         first_line.chars().take(16).collect::<String>(),
                                         other
                                     ),
-                                    element: Some("text".to_string()),
-                                });
+                                    Some("text"),
+                                ));
                                 break;
                             }
                         }
@@ -379,29 +388,12 @@ fn collect_text_lines(node: roxmltree::Node<'_, '_>) -> Vec<String> {
     lines
 }
 
-fn attr_num(node: roxmltree::Node<'_, '_>, name: &str) -> Option<f64> {
-    let raw = node.attribute(name)?.trim();
-    raw.strip_suffix("px").unwrap_or(raw).parse::<f64>().ok()
-}
-
 fn has_ancestor_transform(node: roxmltree::Node<'_, '_>) -> bool {
     node.ancestors().any(|a| a.attribute("transform").is_some())
 }
 
 fn nearest_pptx_bounds(node: roxmltree::Node<'_, '_>) -> Option<(f64, f64, f64, f64)> {
-    for anc in node.ancestors() {
-        let Some(raw) = anc.attribute("data-pptx-bounds") else {
-            continue;
-        };
-        let nums: Vec<f64> = raw
-            .split_whitespace()
-            .filter_map(|s| s.parse::<f64>().ok())
-            .collect();
-        if nums.len() == 4 && nums.iter().all(|v| v.is_finite()) && nums[2] > 0.0 && nums[3] > 0.0 {
-            return Some((nums[0], nums[1], nums[2], nums[3]));
-        }
-    }
-    None
+    node.ancestors().find_map(super::pptx_bounds)
 }
 
 fn is_out_of_viewbox(x1: f64, y1: f64, x2: f64, y2: f64, vb: ViewBox) -> bool {
@@ -410,16 +402,6 @@ fn is_out_of_viewbox(x1: f64, y1: f64, x2: f64, y2: f64, vb: ViewBox) -> bool {
         || y1 < vb.min_y - EPS
         || x2 > vb.min_x + vb.width + EPS
         || y2 > vb.min_y + vb.height + EPS
-}
-
-fn parse_hex_or_css_rgb(raw: &str) -> Option<(u8, u8, u8)> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("none") || trimmed.starts_with("url(") {
-        return None;
-    }
-    Color::from_str(trimmed)
-        .ok()
-        .map(|c| (c.red, c.green, c.blue))
 }
 
 fn relative_luminance((r, g, b): (u8, u8, u8)) -> f64 {
@@ -460,24 +442,20 @@ fn inspect_root_viewbox(e: &BytesStart<'_>, errors: &mut Vec<ValidationError>) -
     }
 
     let Some(raw) = raw_viewbox else {
-        errors.push(ValidationError {
-            code: "missing_viewbox".to_string(),
-            message: "root <svg> element must specify a valid viewBox attribute".to_string(),
-            element: Some("svg".to_string()),
-        });
+        errors.push(ValidationError::new(
+            "missing_viewbox",
+            "root <svg> element must specify a valid viewBox attribute",
+            Some("svg"),
+        ));
         return None;
     };
 
     match parse_viewbox(&raw) {
         Some(vb) => Some(vb),
         None => {
-            errors.push(ValidationError {
-                code: "invalid_viewbox".to_string(),
-                message: format!(
+            errors.push(ValidationError::new("invalid_viewbox", format!(
                     "invalid viewBox '{raw}': expected 4 finite numbers with width > 0 and height > 0"
-                ),
-                element: Some("svg".to_string()),
-            });
+                ), Some("svg")));
             None
         }
     }
@@ -512,11 +490,11 @@ fn inspect_attributes(e: &BytesStart<'_>, element_name: &str, errors: &mut Vec<V
         let attr = match attr_res {
             Ok(a) => a,
             Err(err) => {
-                errors.push(ValidationError {
-                    code: "xml_attribute_error".to_string(),
-                    message: format!("invalid attribute on <{element_name}>: {err}"),
-                    element: Some(element_name.to_string()),
-                });
+                errors.push(ValidationError::new(
+                    "xml_attribute_error",
+                    format!("invalid attribute on <{element_name}>: {err}"),
+                    Some(element_name),
+                ));
                 continue;
             }
         };
@@ -525,11 +503,11 @@ fn inspect_attributes(e: &BytesStart<'_>, element_name: &str, errors: &mut Vec<V
         let lower_key = key.to_ascii_lowercase();
 
         if lower_key.starts_with("on") && lower_key.len() > 2 {
-            errors.push(ValidationError {
-                code: "disallowed_attribute".to_string(),
-                message: format!("event handler attribute '{key}' is not allowed"),
-                element: Some(element_name.to_string()),
-            });
+            errors.push(ValidationError::new(
+                "disallowed_attribute",
+                format!("event handler attribute '{key}' is not allowed"),
+                Some(element_name),
+            ));
             continue;
         }
 
@@ -537,11 +515,11 @@ fn inspect_attributes(e: &BytesStart<'_>, element_name: &str, errors: &mut Vec<V
             && let Ok(val) = attr.normalized_value(XmlVersion::Implicit1_0)
             && val.trim().to_ascii_lowercase().starts_with("javascript:")
         {
-            errors.push(ValidationError {
-                code: "disallowed_attribute".to_string(),
-                message: format!("javascript: URI in '{key}' is not allowed"),
-                element: Some(element_name.to_string()),
-            });
+            errors.push(ValidationError::new(
+                "disallowed_attribute",
+                format!("javascript: URI in '{key}' is not allowed"),
+                Some(element_name),
+            ));
         }
     }
 }

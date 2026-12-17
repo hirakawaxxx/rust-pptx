@@ -64,12 +64,12 @@ impl Store {
     }
 
     /// Returns a shared reference to the underlying SQLite connection.
-    pub fn connection(&self) -> &Connection {
+    pub(crate) fn connection(&self) -> &Connection {
         &self.conn
     }
 
     /// Returns a mutable reference to the underlying SQLite connection.
-    pub fn connection_mut(&mut self) -> &mut Connection {
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
         &mut self.conn
     }
 }
@@ -84,9 +84,16 @@ pub fn default_db_path() -> Result<PathBuf> {
         .join(DEFAULT_DB_FILE))
 }
 
-/// Returns the version string of the bundled SQLite library.
-pub fn sqlite_version() -> &'static str {
-    rusqlite::version()
+/// A column holding text that does not parse as the expected type.
+pub(crate) fn text_conversion_error(col: usize, err: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        col,
+        rusqlite::types::Type::Text,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            err.to_string(),
+        )),
+    )
 }
 
 fn configure_connection(conn: &mut Connection, enable_wal: bool) -> Result<()> {
@@ -142,7 +149,6 @@ mod tests {
             migrations::current_version(store.connection()).expect("user_version"),
             migrations::latest_version()
         );
-        assert!(!sqlite_version().is_empty());
     }
 
     #[test]

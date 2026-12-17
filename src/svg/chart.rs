@@ -223,7 +223,7 @@ fn fallback_rect_bounds(node: Node<'_, '_>) -> Option<ChartBounds> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::svg::{RenderOptions, render_svg_to_png, validate_svg};
+    use crate::svg::{load_system_fontdb, render_svg_to_png, validate_svg};
 
     #[test]
     fn validates_chart_marker_svg_and_renders_fallback_png() {
@@ -240,7 +240,7 @@ mod tests {
         let report = validate_svg(svg);
         assert!(report.valid, "errors: {:?}", report.errors);
 
-        let rendered = render_svg_to_png(svg, &RenderOptions::default()).expect("render png");
+        let rendered = render_svg_to_png(svg, 1.0, load_system_fontdb(), None).expect("render png");
         assert!(rendered.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         let doc = roxmltree::Document::parse(svg).expect("parse xml");

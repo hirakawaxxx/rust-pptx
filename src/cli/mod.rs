@@ -5,11 +5,11 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use crate::pptx::{
-    RoundtripOptions, SlideInput, export_project_to_file_with_roundtrip, roundtrip_pptx_file,
-    write_minimal_pptx_file, write_pptx_from_svgs_with_options,
+    RoundtripOptions, SlideInput, export_project_to_file, roundtrip_pptx_file,
+    write_minimal_pptx_file, write_pptx_from_svgs,
 };
 use crate::store::Store;
-use crate::svg::{RenderOptions, render_svg_to_png, validate_svg};
+use crate::svg::{load_system_fontdb, render_svg_to_png, validate_svg};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -275,7 +275,7 @@ fn run_build(
         }
         let store = Store::open_or_default(db_override)?;
         let base_str = base.map(|p| p.display().to_string());
-        let record = export_project_to_file_with_roundtrip(
+        let record = export_project_to_file(
             &store,
             project_id,
             &output.display().to_string(),
@@ -299,23 +299,9 @@ fn run_build(
                 .trim()
                 .parse()
                 .with_context(|| format!("invalid page index in --replace {spec:?}"))?;
-            let svg = read_and_validate_svg(Path::new(path_str.trim()))?;
-            replacements.push((
-                page,
-                SlideInput {
-                    svg,
-                    speaker_notes: None,
-                },
-            ));
+            replacements.push((page, read_slide(Path::new(path_str.trim()))?));
         }
-        let mut appends = Vec::with_capacity(input.len());
-        for svg_path in input {
-            let svg = read_and_validate_svg(svg_path)?;
-            appends.push(SlideInput {
-                svg,
-                speaker_notes: None,
-            });
-        }
+        let appends = read_slides(input)?;
         roundtrip_pptx_file(
             base_path,
             output,
@@ -342,16 +328,8 @@ fn run_build(
         return Ok(());
     }
 
-    let mut slides = Vec::with_capacity(input.len());
-    for svg_path in input {
-        let svg = read_and_validate_svg(svg_path)?;
-        slides.push(SlideInput {
-            svg,
-            speaker_notes: None,
-        });
-    }
-
-    write_pptx_from_svgs_with_options(&slides, output, native_charts)?;
+    let slides = read_slides(input)?;
+    write_pptx_from_svgs(&slides, output, native_charts)?;
     println!(
         "Built PPTX with {} slide(s) at {}",
         slides.len(),
@@ -360,7 +338,12 @@ fn run_build(
     Ok(())
 }
 
-fn read_and_validate_svg(svg_path: &Path) -> Result<String> {
+fn read_slides(paths: &[PathBuf]) -> Result<Vec<SlideInput>> {
+    paths.iter().map(|p| read_slide(p)).collect()
+}
+
+/// Reads an SVG file as a slide without notes, refusing it if it fails validation.
+fn read_slide(svg_path: &Path) -> Result<SlideInput> {
     let svg = std::fs::read_to_string(svg_path)
         .with_context(|| format!("failed to read SVG file: {}", svg_path.display()))?;
     let report = validate_svg(&svg);
@@ -371,22 +354,20 @@ fn read_and_validate_svg(svg_path: &Path) -> Result<String> {
             report.errors
         );
     }
-    Ok(svg)
+    Ok(SlideInput {
+        svg,
+        speaker_notes: None,
+    })
 }
 
 fn run_check(files: &[PathBuf], as_json: bool) -> Result<()> {
     let mut results = Vec::with_capacity(files.len());
-    let mut failed = 0usize;
-
     for path in files {
         let svg = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read SVG file: {}", path.display()))?;
-        let report = validate_svg(&svg);
-        if !report.valid {
-            failed += 1;
-        }
-        results.push((path, report));
+        results.push((path, validate_svg(&svg)));
     }
+    let failed = results.iter().filter(|(_, r)| !r.valid).count();
 
     if as_json {
         let payload: Vec<serde_json::Value> = results
@@ -409,11 +390,11 @@ fn run_check(files: &[PathBuf], as_json: bool) -> Result<()> {
             } else {
                 println!("FAIL  {}", path.display());
                 for err in &report.errors {
-                    println!("  - [{}] {}", err.code, err.message);
+                    println!("  - {err}");
                 }
             }
             for warn in &report.warnings {
-                println!("  ! [{}] {}", warn.code, warn.message);
+                println!("  ! {warn}");
             }
         }
     }
@@ -427,13 +408,7 @@ fn run_check(files: &[PathBuf], as_json: bool) -> Result<()> {
 fn run_preview(input: &Path, output: &Path, scale: f32) -> Result<()> {
     let svg = std::fs::read_to_string(input)
         .with_context(|| format!("failed to read SVG file: {}", input.display()))?;
-    let rendered = render_svg_to_png(
-        &svg,
-        &RenderOptions {
-            scale,
-            load_system_fonts: true,
-        },
-    )?;
+    let rendered = render_svg_to_png(&svg, scale, load_system_fontdb(), None)?;
 
     if let Some(parent) = output.parent()
         && !parent.as_os_str().is_empty()

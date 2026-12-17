@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::ZipArchive;
 
-use super::chart::{EmbeddedChart, REL_CHART, chart_rels_xml};
-use super::drawingml::{EmbeddedImage, ExternalHyperlink, svg_to_slide_with_options};
+use super::chart::EmbeddedChart;
+use super::drawingml::{EmbeddedImage, svg_to_slide};
 use super::{
-    REL_HYPERLINK, REL_IMAGE, REL_NOTES_SLIDE, REL_SLIDE, REL_SLIDE_LAYOUT, SlideInput,
-    resolve_ooxml_rel_target, verify_embedded_xlsx, write_bytes_to_file, write_relationships_ext,
+    CT_CHART, CT_SLIDE, CT_XLSX, REL_NOTES_SLIDE, REL_SLIDE, REL_SLIDE_LAYOUT, SlideInput,
+    chart_part_entries, resolve_ooxml_rel_target, slide_rels_xml, verify_embedded_xlsx,
+    verify_rels, write_bytes_to_file, write_zip_entries,
 };
 
 /// Options for replacing or appending slides in an existing `.pptx` archive.
@@ -40,22 +40,16 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
         .map(|(i, (p, _))| (p.clone(), i))
         .collect();
 
-    let pres_xml_bytes = entries
-        .get(
-            *index_by_path
-                .get("ppt/presentation.xml")
-                .ok_or_else(|| anyhow!("base PPTX missing ppt/presentation.xml"))?,
-        )
-        .map(|(_, b)| b.clone())
-        .unwrap();
-    let pres_rels_bytes = entries
-        .get(
-            *index_by_path
-                .get("ppt/_rels/presentation.xml.rels")
-                .ok_or_else(|| anyhow!("base PPTX missing ppt/_rels/presentation.xml.rels"))?,
-        )
-        .map(|(_, b)| b.clone())
-        .unwrap();
+    let pres_xml_bytes = entries[*index_by_path
+        .get("ppt/presentation.xml")
+        .ok_or_else(|| anyhow!("base PPTX missing ppt/presentation.xml"))?]
+    .1
+    .clone();
+    let pres_rels_bytes = entries[*index_by_path
+        .get("ppt/_rels/presentation.xml.rels")
+        .ok_or_else(|| anyhow!("base PPTX missing ppt/_rels/presentation.xml.rels"))?]
+    .1
+    .clone();
 
     let (pres_rel_targets, mut max_pres_rid) =
         parse_rels_map("ppt/_rels/presentation.xml.rels", &pres_rels_bytes)?;
@@ -97,7 +91,7 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
             extract_preserved_slide_rels(&entries, &index_by_path, &target_rels_path)
                 .unwrap_or_else(|| (default_layout_target.clone(), None));
 
-        let mut converted = svg_to_slide_with_options(
+        let mut converted = svg_to_slide(
             &slide_input.svg,
             *page_index,
             opts.allowed_base_dir.as_deref(),
@@ -107,7 +101,7 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
         .with_context(|| format!("failed to convert replacement SVG for page {page_index}"))?;
 
         uniquify_media_names(&mut converted.images, &index_by_path, &mut media_seq);
-        let rels_xml = build_roundtrip_slide_rels(
+        let rels_xml = slide_rels_xml(
             &layout_target,
             notes_target.as_deref(),
             &converted.images,
@@ -125,8 +119,8 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
         register_slide_assets(
             &mut entries,
             &mut index_by_path,
-            &converted.images,
-            &converted.charts,
+            converted.images,
+            converted.charts,
             &mut new_overrides,
             &mut new_defaults,
         )?;
@@ -144,7 +138,7 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
         let pres_rid = format!("rId{max_pres_rid}");
         let rel_target = format!("slides/slide{slide_num}.xml");
 
-        let mut converted = svg_to_slide_with_options(
+        let mut converted = svg_to_slide(
             &slide_input.svg,
             slide_num,
             opts.allowed_base_dir.as_deref(),
@@ -154,7 +148,7 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
         .with_context(|| format!("failed to convert appended SVG #{}", idx + 1))?;
 
         uniquify_media_names(&mut converted.images, &index_by_path, &mut media_seq);
-        let rels_xml = build_roundtrip_slide_rels(
+        let rels_xml = slide_rels_xml(
             &default_layout_target,
             None,
             &converted.images,
@@ -169,16 +163,13 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
             converted.xml,
         );
         upsert_entry(&mut entries, &mut index_by_path, slide_rels_path, rels_xml);
-        new_overrides.push((
-            format!("/{slide_path}"),
-            "application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
-        ));
+        new_overrides.push((format!("/{slide_path}"), CT_SLIDE));
 
         register_slide_assets(
             &mut entries,
             &mut index_by_path,
-            &converted.images,
-            &converted.charts,
+            converted.images,
+            converted.charts,
             &mut new_overrides,
             &mut new_defaults,
         )?;
@@ -217,7 +208,9 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
 
     verify_roundtrip_package(&entries).context("roundtrip OOXML postflight verification failed")?;
 
-    write_zip_entries(&entries)
+    let mut cursor = Cursor::new(Vec::new());
+    write_zip_entries(&mut cursor, &entries, "failed to finalize roundtrip PPTX")?;
+    Ok(cursor.into_inner())
 }
 
 /// Reads `base_path`, applies `opts`, and writes the resulting `.pptx` to `output_path`.
@@ -253,20 +246,6 @@ fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         entries.push((name, buf));
     }
     Ok(entries)
-}
-
-fn write_zip_entries(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
-    let mut cursor = Cursor::new(Vec::new());
-    let mut zip = ZipWriter::new(&mut cursor);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for (path, content) in entries {
-        zip.start_file(path, options)
-            .with_context(|| format!("failed to start zip entry {path}"))?;
-        zip.write_all(content)
-            .with_context(|| format!("failed to write zip entry {path}"))?;
-    }
-    zip.finish().context("failed to finalize roundtrip PPTX")?;
-    Ok(cursor.into_inner())
 }
 
 fn upsert_entry(
@@ -418,101 +397,30 @@ fn uniquify_media_names(
     }
 }
 
-fn build_roundtrip_slide_rels(
-    layout_target: &str,
-    notes_target: Option<&str>,
-    images: &[EmbeddedImage],
-    hyperlinks: &[ExternalHyperlink],
-    charts: &[EmbeddedChart],
-) -> Result<Vec<u8>> {
-    let mut owned: Vec<(String, &'static str, String, Option<&'static str>)> = vec![(
-        "rId1".to_string(),
-        REL_SLIDE_LAYOUT,
-        layout_target.to_string(),
-        None,
-    )];
-    if let Some(notes) = notes_target {
-        owned.push(("rId2".to_string(), REL_NOTES_SLIDE, notes.to_string(), None));
-    }
-    for img in images {
-        owned.push((
-            img.rel_id.clone(),
-            REL_IMAGE,
-            format!("../media/{}", img.media_name),
-            None,
-        ));
-    }
-    for link in hyperlinks {
-        owned.push((
-            link.rel_id.clone(),
-            REL_HYPERLINK,
-            link.target_url.clone(),
-            Some("External"),
-        ));
-    }
-    for chart in charts {
-        owned.push((
-            chart.rel_id.clone(),
-            REL_CHART,
-            format!("../charts/chart{}.xml", chart.chart_index),
-            None,
-        ));
-    }
-    let borrowed: Vec<(&str, &str, &str, Option<&str>)> = owned
-        .iter()
-        .map(|(id, rel_type, target, mode)| (id.as_str(), *rel_type, target.as_str(), *mode))
-        .collect();
-    write_relationships_ext(&borrowed)
-}
-
 fn register_slide_assets(
     entries: &mut Vec<(String, Vec<u8>)>,
     index_by_path: &mut HashMap<String, usize>,
-    images: &[EmbeddedImage],
-    charts: &[EmbeddedChart],
+    images: Vec<EmbeddedImage>,
+    charts: Vec<EmbeddedChart>,
     new_overrides: &mut Vec<(String, &'static str)>,
     new_defaults: &mut BTreeMap<&'static str, &'static str>,
 ) -> Result<()> {
     for img in images {
+        new_defaults.insert(img.extension, img.content_type);
         upsert_entry(
             entries,
             index_by_path,
             format!("ppt/media/{}", img.media_name),
-            img.bytes.clone(),
+            img.bytes,
         );
-        new_defaults.insert(img.extension, img.content_type);
     }
     for chart in charts {
-        let chart_path = format!("ppt/charts/chart{}.xml", chart.chart_index);
-        upsert_entry(
-            entries,
-            index_by_path,
-            chart_path.clone(),
-            chart.chart_xml.clone(),
-        );
-        upsert_entry(
-            entries,
-            index_by_path,
-            format!("ppt/charts/_rels/chart{}.xml.rels", chart.chart_index),
-            chart_rels_xml(chart.chart_index)?,
-        );
-        upsert_entry(
-            entries,
-            index_by_path,
-            format!(
-                "ppt/embeddings/Microsoft_Excel_Worksheet{}.xlsx",
-                chart.chart_index
-            ),
-            chart.xlsx_bytes.clone(),
-        );
-        new_overrides.push((
-            format!("/{chart_path}"),
-            "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
-        ));
-        new_defaults.insert(
-            "xlsx",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        );
+        let parts = chart_part_entries(chart)?;
+        new_overrides.push((format!("/{}", parts[0].0), CT_CHART));
+        new_defaults.insert("xlsx", CT_XLSX);
+        for (path, bytes) in parts {
+            upsert_entry(entries, index_by_path, path, bytes);
+        }
     }
     Ok(())
 }
@@ -649,30 +557,7 @@ fn verify_roundtrip_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
             roxmltree::Document::parse(xml).with_context(|| format!("{path}: invalid XML"))?;
 
         if path.ends_with(".rels") {
-            let mut seen_ids = HashSet::new();
-            let mut resolved_list = Vec::new();
-            for node in doc
-                .descendants()
-                .filter(|n| n.tag_name().name() == "Relationship")
-            {
-                if let Some(id) = node.attribute("Id")
-                    && !seen_ids.insert(id)
-                {
-                    bail!("{path}: duplicate Relationship Id {id:?}");
-                }
-                if node.attribute("TargetMode") == Some("External") {
-                    continue;
-                }
-                let target = node
-                    .attribute("Target")
-                    .ok_or_else(|| anyhow!("{path}: Relationship missing Target"))?;
-                let resolved = resolve_ooxml_rel_target(path, target);
-                if !paths.contains(resolved.as_str()) {
-                    bail!("{path}: dangling relationship target {target:?} -> {resolved:?}");
-                }
-                resolved_list.push(resolved);
-            }
-            rels_targets.insert(path.as_str(), resolved_list);
+            rels_targets.insert(path.as_str(), verify_rels(path, &doc, &paths)?);
         } else if path == "[Content_Types].xml" {
             for node in doc
                 .descendants()
@@ -711,7 +596,7 @@ fn verify_roundtrip_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pptx::{build_pptx_from_svgs, build_pptx_from_svgs_with_options};
+    use crate::pptx::build_pptx_from_svgs;
 
     #[test]
     fn roundtrip_replaces_and_appends_slides_preserving_existing_deck_and_charts() {
@@ -730,7 +615,7 @@ mod tests {
             <text x="60" y="80" font-size="32" fill="#111111">Base Slide 2 (To Replace)</text>
         </svg>"##;
 
-        let base_bytes = build_pptx_from_svgs_with_options(
+        let base_bytes = build_pptx_from_svgs(
             &[
                 SlideInput {
                     svg: base_svg1.to_string(),
@@ -827,10 +712,14 @@ mod tests {
     #[test]
     fn roundtrip_rejects_out_of_range_replace_page() {
         let base_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"/>"#;
-        let base_bytes = build_pptx_from_svgs(&[SlideInput {
-            svg: base_svg.to_string(),
-            speaker_notes: None,
-        }])
+        let base_bytes = build_pptx_from_svgs(
+            &[SlideInput {
+                svg: base_svg.to_string(),
+                speaker_notes: None,
+            }],
+            None,
+            false,
+        )
         .expect("build base");
 
         let err = roundtrip_pptx_bytes(
