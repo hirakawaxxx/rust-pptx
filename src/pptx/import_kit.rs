@@ -15,8 +15,6 @@ use crate::svg::validate_svg;
 
 const TARGET_W: f64 = 1280.0;
 const TARGET_H: f64 = 720.0;
-const DEFAULT_SLD_CX: f64 = 12_192_000.0;
-const DEFAULT_SLD_CY: f64 = 6_858_000.0;
 
 #[derive(Debug, Clone)]
 pub struct ImportedKitResult {
@@ -66,7 +64,10 @@ pub fn import_pptx_kit_from_bytes(
     let (sld_cx, sld_cy) = read_entry_text(&mut archive, "ppt/presentation.xml")?
         .as_deref()
         .and_then(extract_slide_size)
-        .unwrap_or((DEFAULT_SLD_CX, DEFAULT_SLD_CY));
+        .unwrap_or((
+            super::SLIDE_WIDTH_16_9_EMU as f64,
+            super::SLIDE_HEIGHT_16_9_EMU as f64,
+        ));
 
     let mut slide_entries: Vec<(u32, String)> = Vec::new();
     for i in 0..archive.len() {

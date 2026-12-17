@@ -1,17 +1,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::ZipArchive;
 
 use super::chart::EmbeddedChart;
 use super::drawingml::{EmbeddedImage, svg_to_slide};
 use super::{
     CT_CHART, CT_SLIDE, CT_XLSX, REL_NOTES_SLIDE, REL_SLIDE, REL_SLIDE_LAYOUT, SlideInput,
     chart_part_entries, resolve_ooxml_rel_target, slide_rels_xml, verify_embedded_xlsx,
-    write_bytes_to_file,
+    verify_rels, write_bytes_to_file, write_zip_entries,
 };
 
 /// Options for replacing or appending slides in an existing `.pptx` archive.
@@ -41,22 +40,16 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
         .map(|(i, (p, _))| (p.clone(), i))
         .collect();
 
-    let pres_xml_bytes = entries
-        .get(
-            *index_by_path
-                .get("ppt/presentation.xml")
-                .ok_or_else(|| anyhow!("base PPTX missing ppt/presentation.xml"))?,
-        )
-        .map(|(_, b)| b.clone())
-        .unwrap();
-    let pres_rels_bytes = entries
-        .get(
-            *index_by_path
-                .get("ppt/_rels/presentation.xml.rels")
-                .ok_or_else(|| anyhow!("base PPTX missing ppt/_rels/presentation.xml.rels"))?,
-        )
-        .map(|(_, b)| b.clone())
-        .unwrap();
+    let pres_xml_bytes = entries[*index_by_path
+        .get("ppt/presentation.xml")
+        .ok_or_else(|| anyhow!("base PPTX missing ppt/presentation.xml"))?]
+    .1
+    .clone();
+    let pres_rels_bytes = entries[*index_by_path
+        .get("ppt/_rels/presentation.xml.rels")
+        .ok_or_else(|| anyhow!("base PPTX missing ppt/_rels/presentation.xml.rels"))?]
+    .1
+    .clone();
 
     let (pres_rel_targets, mut max_pres_rid) =
         parse_rels_map("ppt/_rels/presentation.xml.rels", &pres_rels_bytes)?;
@@ -215,7 +208,9 @@ pub fn roundtrip_pptx_bytes(base_pptx: &[u8], opts: &RoundtripOptions) -> Result
 
     verify_roundtrip_package(&entries).context("roundtrip OOXML postflight verification failed")?;
 
-    write_zip_entries(&entries)
+    let mut cursor = Cursor::new(Vec::new());
+    write_zip_entries(&mut cursor, &entries, "failed to finalize roundtrip PPTX")?;
+    Ok(cursor.into_inner())
 }
 
 /// Reads `base_path`, applies `opts`, and writes the resulting `.pptx` to `output_path`.
@@ -251,20 +246,6 @@ fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         entries.push((name, buf));
     }
     Ok(entries)
-}
-
-fn write_zip_entries(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
-    let mut cursor = Cursor::new(Vec::new());
-    let mut zip = ZipWriter::new(&mut cursor);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for (path, content) in entries {
-        zip.start_file(path, options)
-            .with_context(|| format!("failed to start zip entry {path}"))?;
-        zip.write_all(content)
-            .with_context(|| format!("failed to write zip entry {path}"))?;
-    }
-    zip.finish().context("failed to finalize roundtrip PPTX")?;
-    Ok(cursor.into_inner())
 }
 
 fn upsert_entry(
@@ -576,30 +557,7 @@ fn verify_roundtrip_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
             roxmltree::Document::parse(xml).with_context(|| format!("{path}: invalid XML"))?;
 
         if path.ends_with(".rels") {
-            let mut seen_ids = HashSet::new();
-            let mut resolved_list = Vec::new();
-            for node in doc
-                .descendants()
-                .filter(|n| n.tag_name().name() == "Relationship")
-            {
-                if let Some(id) = node.attribute("Id")
-                    && !seen_ids.insert(id)
-                {
-                    bail!("{path}: duplicate Relationship Id {id:?}");
-                }
-                if node.attribute("TargetMode") == Some("External") {
-                    continue;
-                }
-                let target = node
-                    .attribute("Target")
-                    .ok_or_else(|| anyhow!("{path}: Relationship missing Target"))?;
-                let resolved = resolve_ooxml_rel_target(path, target);
-                if !paths.contains(resolved.as_str()) {
-                    bail!("{path}: dangling relationship target {target:?} -> {resolved:?}");
-                }
-                resolved_list.push(resolved);
-            }
-            rels_targets.insert(path.as_str(), resolved_list);
+            rels_targets.insert(path.as_str(), verify_rels(path, &doc, &paths)?);
         } else if path == "[Content_Types].xml" {
             for node in doc
                 .descendants()

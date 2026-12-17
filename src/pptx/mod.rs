@@ -388,9 +388,6 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
         media_types.insert("xlsx", CT_XLSX);
     }
 
-    let mut zip = ZipWriter::new(writer);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         (
             "[Content_Types].xml".to_string(),
@@ -492,16 +489,24 @@ fn write_pptx_with_prepared_slides<W: Write + std::io::Seek>(
     }
 
     verify_pptx_package(&entries).context("OOXML postflight verification failed")?;
+    write_zip_entries(writer, &entries, "failed to finalize PPTX zip archive")
+}
 
+/// Writes `entries` as a Deflate-compressed zip; `finish_context` labels a finalize failure.
+pub(crate) fn write_zip_entries<W: Write + std::io::Seek>(
+    writer: W,
+    entries: &[(String, Vec<u8>)],
+    finish_context: &'static str,
+) -> Result<()> {
+    let mut zip = ZipWriter::new(writer);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (path, content) in entries {
-        zip.start_file(&path, options)
+        zip.start_file(path, options)
             .with_context(|| format!("failed to start zip entry {path}"))?;
-        zip.write_all(&content)
+        zip.write_all(content)
             .with_context(|| format!("failed to write zip entry {path}"))?;
     }
-
-    zip.finish()
-        .context("failed to finalize PPTX zip archive")?;
+    zip.finish().context(finish_context)?;
     Ok(())
 }
 
@@ -525,32 +530,7 @@ fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
             roxmltree::Document::parse(xml).with_context(|| format!("{path}: invalid XML"))?;
 
         if path.ends_with(".rels") {
-            let mut seen_ids = HashSet::new();
-            let mut resolved_list = Vec::new();
-            for node in doc
-                .descendants()
-                .filter(|n| n.tag_name().name() == "Relationship")
-            {
-                if let Some(id) = node.attribute("Id")
-                    && !seen_ids.insert(id)
-                {
-                    anyhow::bail!("{path}: duplicate Relationship Id {id:?}");
-                }
-                if node.attribute("TargetMode") == Some("External") {
-                    continue;
-                }
-                let target = node
-                    .attribute("Target")
-                    .ok_or_else(|| anyhow::anyhow!("{path}: Relationship missing Target"))?;
-                let resolved = resolve_ooxml_rel_target(path, target);
-                if !paths.contains(resolved.as_str()) {
-                    anyhow::bail!(
-                        "{path}: dangling relationship target {target:?} -> {resolved:?}"
-                    );
-                }
-                resolved_list.push(resolved);
-            }
-            rels_targets.insert(path.as_str(), resolved_list);
+            rels_targets.insert(path.as_str(), verify_rels(path, &doc, &paths)?);
             continue;
         }
 
@@ -772,6 +752,39 @@ fn verify_pptx_package(entries: &[(String, Vec<u8>)]) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Checks a `.rels` part for duplicate Ids and dangling internal targets, returning the
+/// resolved package paths of its internal targets.
+fn verify_rels(
+    path: &str,
+    doc: &roxmltree::Document<'_>,
+    paths: &HashSet<&str>,
+) -> Result<Vec<String>> {
+    let mut seen_ids = HashSet::new();
+    let mut resolved_list = Vec::new();
+    for node in doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "Relationship")
+    {
+        if let Some(id) = node.attribute("Id")
+            && !seen_ids.insert(id)
+        {
+            bail!("{path}: duplicate Relationship Id {id:?}");
+        }
+        if node.attribute("TargetMode") == Some("External") {
+            continue;
+        }
+        let target = node
+            .attribute("Target")
+            .ok_or_else(|| anyhow!("{path}: Relationship missing Target"))?;
+        let resolved = resolve_ooxml_rel_target(path, target);
+        if !paths.contains(resolved.as_str()) {
+            bail!("{path}: dangling relationship target {target:?} -> {resolved:?}");
+        }
+        resolved_list.push(resolved);
+    }
+    Ok(resolved_list)
 }
 
 fn verify_embedded_xlsx(path: &str, bytes: &[u8]) -> Result<()> {
