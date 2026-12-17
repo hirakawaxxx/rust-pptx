@@ -371,6 +371,222 @@ impl StyleState {
     }
 }
 
+/// Picture geometry: a preset (`rect` when unclipped) or a clip outline.
+enum PicGeom {
+    Preset(&'static str, Vec<(String, i64)>),
+    Custom(Vec<PathCmd>),
+}
+
+/// How a clip outline maps to picture geometry (its bounds become the picture frame).
+enum ClipKind {
+    Preset(&'static str, Vec<(String, i64)>),
+    RoundRect(f64),
+    Rect,
+    Other,
+}
+
+/// Cuts closed outlines to the rectangle `(x0, y0, x1, y1)` (Sutherland-Hodgman on flattened
+/// curves), returning straight-edged polygons.
+fn clip_to_rect(cmds: &[PathCmd], (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Vec<PathCmd> {
+    let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut cur = (0.0, 0.0);
+    for cmd in cmds {
+        let poly = polys.last_mut();
+        match *cmd {
+            PathCmd::MoveTo(x, y) => {
+                polys.push(vec![(x, y)]);
+                cur = (x, y);
+            }
+            PathCmd::LineTo(x, y) => {
+                if let Some(p) = poly {
+                    p.push((x, y));
+                }
+                cur = (x, y);
+            }
+            PathCmd::QuadTo(qx, qy, x, y) => {
+                if let Some(p) = poly {
+                    for i in 1..=16 {
+                        let t = f64::from(i) / 16.0;
+                        let u = 1.0 - t;
+                        p.push((
+                            u * u * cur.0 + 2.0 * u * t * qx + t * t * x,
+                            u * u * cur.1 + 2.0 * u * t * qy + t * t * y,
+                        ));
+                    }
+                }
+                cur = (x, y);
+            }
+            PathCmd::CubicTo(ax, ay, bx, by, x, y) => {
+                if let Some(p) = poly {
+                    for i in 1..=16 {
+                        let t = f64::from(i) / 16.0;
+                        let u = 1.0 - t;
+                        let (k0, k1, k2, k3) =
+                            (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        p.push((
+                            k0 * cur.0 + k1 * ax + k2 * bx + k3 * x,
+                            k0 * cur.1 + k1 * ay + k2 * by + k3 * y,
+                        ));
+                    }
+                }
+                cur = (x, y);
+            }
+            PathCmd::Close => {}
+        }
+    }
+    let edges: [&dyn Fn((f64, f64)) -> f64; 4] =
+        [&|p| p.0 - x0, &|p| x1 - p.0, &|p| p.1 - y0, &|p| y1 - p.1];
+    let mut out = Vec::new();
+    for mut poly in polys {
+        for inside in edges {
+            let input = std::mem::take(&mut poly);
+            for (i, &b) in input.iter().enumerate() {
+                let a = input[(i + input.len() - 1) % input.len()];
+                let (da, db) = (inside(a), inside(b));
+                if (da >= 0.0) != (db >= 0.0) {
+                    let t = da / (da - db);
+                    poly.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+                }
+                if db >= 0.0 {
+                    poly.push(b);
+                }
+            }
+        }
+        if poly.len() >= 3 {
+            out.push(PathCmd::MoveTo(poly[0].0, poly[0].1));
+            out.extend(poly[1..].iter().map(|&(x, y)| PathCmd::LineTo(x, y)));
+            out.push(PathCmd::Close);
+        }
+    }
+    out
+}
+
+/// The single shape of a `<clipPath>` as an outline in slide coordinates, for the image box
+/// `(x, y, w, h)` (used by `clipPathUnits="objectBoundingBox"`) under `transform`.
+fn clip_outline(
+    clip: Node<'_, '_>,
+    (x, y, w, h): (f64, f64, f64, f64),
+    transform: Affine2D,
+) -> Result<(Vec<PathCmd>, ClipKind)> {
+    let units = if clip.attribute("clipPathUnits") == Some("objectBoundingBox") {
+        Affine2D {
+            a: w,
+            b: 0.0,
+            c: 0.0,
+            d: h,
+            e: x,
+            f: y,
+        }
+    } else {
+        Affine2D::identity()
+    };
+    let m = transform.multiply(units);
+    let aligned = m.is_axis_aligned_positive_scale();
+    let num = |n: Node<'_, '_>, a: &str| attr_f64(n, a).unwrap_or(0.0);
+
+    if let Some(prst) = crate::svg::preset::preset_name(clip) {
+        let frame = crate::svg::preset::preset_frame(clip).map_err(|e| anyhow::anyhow!(e))?;
+        let adj = crate::svg::preset::preset_adjustments(clip).map_err(|e| anyhow::anyhow!(e))?;
+        let paths = crate::svg::preset::preview_paths(prst, &adj, frame)
+            .ok_or_else(|| anyhow::anyhow!("unknown clip preset {prst:?}"))?;
+        let d = paths.first().map(|p| p.d.as_str()).unwrap_or("");
+        let static_name = crate::svg::preset::static_name(prst).unwrap_or("rect");
+        let kind = if aligned {
+            ClipKind::Preset(static_name, adj)
+        } else {
+            ClipKind::Other
+        };
+        return Ok((normalize_svg_path(d, m)?, kind));
+    }
+
+    let shape = clip
+        .children()
+        .find(|n| n.is_element())
+        .ok_or_else(|| anyhow::anyhow!("<clipPath> has no shape"))?;
+    let (d, kind) = match shape.tag_name().name() {
+        "circle" | "ellipse" => {
+            let (cx, cy) = (num(shape, "cx"), num(shape, "cy"));
+            let (rx, ry) = match attr_f64(shape, "r") {
+                Some(r) => (r, r),
+                None => (num(shape, "rx"), num(shape, "ry")),
+            };
+            (
+                format!(
+                    "M {} {cy} A {rx} {ry} 0 1 0 {} {cy} A {rx} {ry} 0 1 0 {} {cy} Z",
+                    cx - rx,
+                    cx + rx,
+                    cx - rx
+                ),
+                ClipKind::Preset("ellipse", Vec::new()),
+            )
+        }
+        "rect" => {
+            let (rx0, ry0, rw, rh) = (
+                num(shape, "x"),
+                num(shape, "y"),
+                num(shape, "width"),
+                num(shape, "height"),
+            );
+            let rx = attr_f64(shape, "rx")
+                .or_else(|| attr_f64(shape, "ry"))
+                .unwrap_or(0.0)
+                .min(rw / 2.0);
+            let ry = attr_f64(shape, "ry")
+                .or_else(|| attr_f64(shape, "rx"))
+                .unwrap_or(0.0)
+                .min(rh / 2.0);
+            if rx > 0.0 && ry > 0.0 {
+                let (x1, y1) = (rx0 + rw, ry0 + rh);
+                let d = format!(
+                    "M {} {ry0} L {} {ry0} A {rx} {ry} 0 0 1 {x1} {} L {x1} {} A {rx} {ry} 0 0 1 {} {y1} \
+                     L {} {y1} A {rx} {ry} 0 0 1 {rx0} {} L {rx0} {} A {rx} {ry} 0 0 1 {} {ry0} Z",
+                    rx0 + rx,
+                    x1 - rx,
+                    ry0 + ry,
+                    y1 - ry,
+                    x1 - rx,
+                    rx0 + rx,
+                    y1 - ry,
+                    ry0 + ry,
+                    rx0 + rx
+                );
+                // Physical radii must match for an undistorted roundRect.
+                let (prx, pry) = (rx * m.a, ry * m.d);
+                let kind = if (prx - pry).abs() < 0.01 {
+                    ClipKind::RoundRect(prx)
+                } else {
+                    ClipKind::Other
+                };
+                (d, kind)
+            } else {
+                (
+                    format!(
+                        "M {rx0} {ry0} L {} {ry0} L {} {} L {rx0} {} Z",
+                        rx0 + rw,
+                        rx0 + rw,
+                        ry0 + rh,
+                        ry0 + rh
+                    ),
+                    ClipKind::Rect,
+                )
+            }
+        }
+        "polygon" => {
+            let pts: Vec<String> = PointsParser::from(shape.attribute("points").unwrap_or(""))
+                .map(|(px, py)| format!("{px} {py}"))
+                .collect();
+            (format!("M {} Z", pts.join(" L ")), ClipKind::Other)
+        }
+        "path" => (
+            shape.attribute("d").unwrap_or("").to_string(),
+            ClipKind::Other,
+        ),
+        other => bail!("<clipPath> child <{other}> has no DrawingML picture geometry"),
+    };
+    let kind = if aligned { kind } else { ClipKind::Other };
+    Ok((normalize_svg_path(&d, m)?, kind))
+}
+
 #[derive(Debug, Clone)]
 enum PathCmd {
     MoveTo(f64, f64),
@@ -1511,6 +1727,57 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             }
         }
 
+        let mut geom = PicGeom::Preset("rect", Vec::new());
+        if let Some(clip) = node
+            .attribute("clip-path")
+            .and_then(local_url_id)
+            .and_then(|id| self.id_map.get(id).copied())
+        {
+            let (cmds, kind) = clip_outline(clip, (x, y, w, h), transform)?;
+            let Some((cx0, cy0, cx1, cy1)) = path_bounds(&cmds) else {
+                bail!("clip-path on <image> has an empty outline");
+            };
+            if cx1.min(min_x + width) <= cx0.max(min_x) || cy1.min(min_y + height) <= cy0.max(min_y)
+            {
+                bail!("clip-path does not intersect its <image>");
+            }
+            // Crop the picture to the clip's bounds, as PowerPoint's "crop to shape" does. A clip
+            // overhanging the image is cut to it (negative srcRect is not portable).
+            let overhangs = cx0 < min_x - 0.01
+                || cy0 < min_y - 0.01
+                || cx1 > min_x + width + 0.01
+                || cy1 > min_y + height + 0.01;
+            let (cmds, kind) = if overhangs {
+                let window = (min_x, min_y, min_x + width, min_y + height);
+                (clip_to_rect(&cmds, window), ClipKind::Other)
+            } else {
+                (cmds, kind)
+            };
+            let Some((nx0, ny0, nx1, ny1)) = path_bounds(&cmds) else {
+                bail!("clip-path does not intersect its <image>");
+            };
+            let (l, t, r, b) = src_rect.unwrap_or((0, 0, 0, 0));
+            let frac = |v: i32| f64::from(v) / 100_000.0;
+            let (vis_w, vis_h) = (1.0 - frac(l) - frac(r), 1.0 - frac(t) - frac(b));
+            let pct = |v: f64| (v * 100_000.0).round() as i32;
+            src_rect = Some((
+                pct(frac(l) + (nx0 - min_x) / width * vis_w),
+                pct(frac(t) + (ny0 - min_y) / height * vis_h),
+                pct(frac(r) + (min_x + width - nx1) / width * vis_w),
+                pct(frac(b) + (min_y + height - ny1) / height * vis_h),
+            ));
+            (min_x, min_y, width, height) = (nx0, ny0, nx1 - nx0, ny1 - ny0);
+            geom = match kind {
+                ClipKind::Preset(prst, adj) => PicGeom::Preset(prst, adj),
+                ClipKind::RoundRect(radius) => {
+                    let ratio = (radius / width.min(height) * 100_000.0).round() as i64;
+                    PicGeom::Preset("roundRect", vec![("adj".into(), ratio.clamp(0, 50_000))])
+                }
+                ClipKind::Rect => PicGeom::Preset("rect", Vec::new()),
+                ClipKind::Other => PicGeom::Custom(cmds),
+            };
+        }
+
         let shape_id = self.alloc_id().to_string();
         let name = node.attribute("id").unwrap_or("Image");
 
@@ -1573,13 +1840,17 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             self.view_box.to_emu_w(width),
             self.view_box.to_emu_h(height),
         )?;
-        let mut prst = BytesStart::new("a:prstGeom");
-        prst.push_attribute(("prst", "rect"));
-        self.writer.write_event(Event::Start(prst))?;
-        self.writer
-            .write_event(Event::Empty(BytesStart::new("a:avLst")))?;
-        self.writer
-            .write_event(Event::End(BytesEnd::new("a:prstGeom")))?;
+        match geom {
+            PicGeom::Preset(prst, adj) => self.write_prst_geom(prst, &adj)?,
+            PicGeom::Custom(cmds) => self.write_cust_geom(
+                &cmds,
+                (min_x, min_y),
+                (
+                    self.view_box.to_emu_w(width).max(1),
+                    self.view_box.to_emu_h(height).max(1),
+                ),
+            )?,
+        }
         self.writer
             .write_event(Event::End(BytesEnd::new("p:spPr")))?;
 
@@ -1627,27 +1898,7 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             .write_event(Event::Start(BytesStart::new("p:spPr")))?;
         self.write_xfrm_tag(xfrm, x, y, cx, cy)?;
 
-        let mut prst_el = BytesStart::new("a:prstGeom");
-        prst_el.push_attribute(("prst", prst));
-        self.writer.write_event(Event::Start(prst_el))?;
-        if !adj.is_empty() {
-            self.writer
-                .write_event(Event::Start(BytesStart::new("a:avLst")))?;
-            for (guide, value) in adj {
-                let fmla = format!("val {value}");
-                let mut gd = BytesStart::new("a:gd");
-                gd.push_attribute(("name", guide.as_str()));
-                gd.push_attribute(("fmla", fmla.as_str()));
-                self.writer.write_event(Event::Empty(gd))?;
-            }
-            self.writer
-                .write_event(Event::End(BytesEnd::new("a:avLst")))?;
-        } else {
-            self.writer
-                .write_event(Event::Empty(BytesStart::new("a:avLst")))?;
-        }
-        self.writer
-            .write_event(Event::End(BytesEnd::new("a:prstGeom")))?;
+        self.write_prst_geom(prst, adj)?;
 
         self.write_fill_and_stroke(style, stroke_scale)?;
 
@@ -1686,6 +1937,50 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             .write_event(Event::Start(BytesStart::new("p:spPr")))?;
         self.write_xfrm(emu_x, emu_y, emu_w, emu_h)?;
 
+        self.write_cust_geom(cmds, (min_x, min_y), (emu_w, emu_h))?;
+
+        self.write_fill_and_stroke(style, stroke_scale)?;
+
+        self.writer
+            .write_event(Event::End(BytesEnd::new("p:spPr")))?;
+        self.write_empty_tx_body()?;
+        self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
+        Ok(())
+    }
+
+    /// `<a:prstGeom>` with its adjust values.
+    fn write_prst_geom(&mut self, prst: &str, adj: &[(String, i64)]) -> Result<()> {
+        let mut prst_el = BytesStart::new("a:prstGeom");
+        prst_el.push_attribute(("prst", prst));
+        self.writer.write_event(Event::Start(prst_el))?;
+        if !adj.is_empty() {
+            self.writer
+                .write_event(Event::Start(BytesStart::new("a:avLst")))?;
+            for (guide, value) in adj {
+                let fmla = format!("val {value}");
+                let mut gd = BytesStart::new("a:gd");
+                gd.push_attribute(("name", guide.as_str()));
+                gd.push_attribute(("fmla", fmla.as_str()));
+                self.writer.write_event(Event::Empty(gd))?;
+            }
+            self.writer
+                .write_event(Event::End(BytesEnd::new("a:avLst")))?;
+        } else {
+            self.writer
+                .write_event(Event::Empty(BytesStart::new("a:avLst")))?;
+        }
+        self.writer
+            .write_event(Event::End(BytesEnd::new("a:prstGeom")))?;
+        Ok(())
+    }
+
+    /// `<a:custGeom>` for `cmds`, with `origin` (SVG units) at the frame's top-left corner.
+    fn write_cust_geom(
+        &mut self,
+        cmds: &[PathCmd],
+        (min_x, min_y): (f64, f64),
+        (emu_w, emu_h): (i64, i64),
+    ) -> Result<()> {
         self.writer
             .write_event(Event::Start(BytesStart::new("a:custGeom")))?;
         self.writer
@@ -1765,13 +2060,6 @@ impl<'b> SlideBuilder<'_, 'b, '_> {
             .write_event(Event::End(BytesEnd::new("a:pathLst")))?;
         self.writer
             .write_event(Event::End(BytesEnd::new("a:custGeom")))?;
-
-        self.write_fill_and_stroke(style, stroke_scale)?;
-
-        self.writer
-            .write_event(Event::End(BytesEnd::new("p:spPr")))?;
-        self.write_empty_tx_body()?;
-        self.writer.write_event(Event::End(BytesEnd::new("p:sp")))?;
         Ok(())
     }
 
@@ -2942,6 +3230,33 @@ mod tests {
         );
         // The preview paths are not exported as extra shapes.
         assert!(!xml.contains("<a:custGeom>"));
+    }
+
+    #[test]
+    fn converts_image_clip_paths_to_picture_geometry() {
+        // 2x1 PNG, so the 100x100 slice image crops 25% on each side.
+        const PNG_2X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGP4z8DAwMDAAAAOAQEArcYnBQAAAABJRU5ErkJggg==";
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+              <defs>
+                <clipPath id="circle"><circle cx="50" cy="50" r="50"/></clipPath>
+                <clipPath id="hex" data-pptx-preset="hexagon" data-pptx-frame="200 0 100 100"/>
+                <clipPath id="over"><ellipse cx="400" cy="50" rx="80" ry="40"/></clipPath>
+              </defs>
+              <image href="data:image/png;base64,{PNG_2X1}" x="0" y="0" width="100" height="100" preserveAspectRatio="xMidYMid slice" clip-path="url(#circle)"/>
+              <image href="data:image/png;base64,{PNG_2X1}" x="200" y="0" width="100" height="100" preserveAspectRatio="none" clip-path="url(#hex)"/>
+              <image href="data:image/png;base64,{PNG_2X1}" x="350" y="0" width="100" height="100" preserveAspectRatio="none" clip-path="url(#over)"/>
+            </svg>"##
+        );
+        assert!(crate::svg::validate_svg(&svg).valid);
+        let xml =
+            String::from_utf8(svg_to_slide(&svg, 1, None, false, &mut 1).unwrap().xml).unwrap();
+        assert!(xml.contains(r#"<a:srcRect l="25000" r="25000"/>"#));
+        assert!(xml.contains(r#"<a:prstGeom prst="ellipse">"#));
+        assert!(xml.contains(r#"<a:prstGeom prst="hexagon"><a:avLst/></a:prstGeom>"#));
+        // The overhanging ellipse is cut to the image: frame x = 350, custom outline.
+        assert!(xml.contains(r#"<a:off x="3333750" y="95250"/>"#));
+        assert_eq!(xml.matches("<a:custGeom>").count(), 1);
     }
 
     #[test]

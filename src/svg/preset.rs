@@ -148,6 +148,11 @@ fn parse_shape(shape: Node<'_, '_>) -> ShapeDef {
     }
 }
 
+/// The registry's own `'static` spelling of a preset name.
+pub fn static_name(name: &str) -> Option<&'static str> {
+    definitions().get_key_value(name).map(|(k, _)| k.as_str())
+}
+
 /// Whether `name` is one of the 187 registered `ST_ShapeType` values.
 pub fn is_preset(name: &str) -> bool {
     definitions().contains_key(name)
@@ -518,10 +523,10 @@ pub fn validate_preset_element(node: Node<'_, '_>) -> Result<(), String> {
         ));
     }
     match node.tag_name().name() {
-        "rect" | "g" => {}
+        "rect" | "g" | "clipPath" => {}
         other => {
             return Err(format!(
-                "data-pptx-preset is allowed on <rect> or <g>, not <{other}>"
+                "data-pptx-preset is allowed on <rect>, <g> or <clipPath>, not <{other}>"
             ));
         }
     }
@@ -585,9 +590,16 @@ fn expand_element(node: Node<'_, '_>) -> Option<String> {
     validate_preset_element(node).ok()?;
     let frame = preset_frame(node).ok()?;
     let adjustments = preset_adjustments(node).ok()?;
-    let paths = preview_paths(name, &adjustments, frame)?;
+    let mut paths = preview_paths(name, &adjustments, frame)?;
+    // A clip keeps the preset's main contour only (paint layers mean nothing there).
+    let tag = if node.tag_name().name() == "clipPath" {
+        paths.truncate(1);
+        "clipPath"
+    } else {
+        "g"
+    };
 
-    let mut out = String::from("<g");
+    let mut out = format!("<{tag}");
     let _ = write!(out, " data-pptx-preset=\"{}\"", escape_attr(name));
     let _ = write!(
         out,
@@ -647,7 +659,7 @@ fn expand_element(node: Node<'_, '_>) -> Option<String> {
         }
         out.push_str("/>");
     }
-    out.push_str("</g>");
+    let _ = write!(out, "</{tag}>");
     Some(out)
 }
 

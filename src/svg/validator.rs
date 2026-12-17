@@ -32,6 +32,7 @@ pub const ALLOWED_ELEMENTS: &[&str] = &[
     "use",
     "metadata",
     "marker",
+    "clipPath",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -155,6 +156,7 @@ pub fn validate_svg(svg: &str) -> ValidationReport {
     if errors.is_empty() {
         validate_chart_markers(svg, &mut errors);
         validate_strokes(svg, &mut errors);
+        validate_clip_paths(svg, &mut errors);
     }
 
     if errors.is_empty()
@@ -295,6 +297,82 @@ fn validate_strokes(svg: &str, errors: &mut Vec<ValidationError>) {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+}
+
+/// `clip-path` maps only onto picture geometry: one `<image>`, one simple clip shape
+/// (svg-contract.md §5.3).
+fn validate_clip_paths(svg: &str, errors: &mut Vec<ValidationError>) {
+    let Ok(doc) = Document::parse(svg) else {
+        return;
+    };
+    let mut err = |msg: String, tag: &str| {
+        errors.push(ValidationError::new("invalid_clip_path", msg, Some(tag)));
+    };
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let tag = node.tag_name().name();
+        let in_style = node
+            .attribute("style")
+            .is_some_and(|s| s.contains("clip-path") || s.contains("clip-rule"));
+        let Some(raw) = node.attribute("clip-path") else {
+            if in_style {
+                err(format!("<{tag}> clip-path must be a direct attribute"), tag);
+            }
+            continue;
+        };
+        if tag != "image" {
+            err(
+                format!("clip-path is only supported on <image>, not <{tag}>"),
+                tag,
+            );
+            continue;
+        }
+        let clip = super::stroke::local_url_id(raw).and_then(|id| {
+            doc.descendants()
+                .find(|n| n.has_tag_name("clipPath") && n.attribute("id") == Some(id))
+        });
+        let Some(clip) = clip else {
+            err(
+                format!("clip-path={raw:?} must reference a local <clipPath> as url(#id)"),
+                tag,
+            );
+            continue;
+        };
+        if !matches!(
+            clip.attribute("clipPathUnits"),
+            None | Some("userSpaceOnUse" | "objectBoundingBox")
+        ) {
+            err("unsupported clipPathUnits".into(), "clipPath");
+        }
+        if super::preset::preset_name(clip).is_some() {
+            if let Err(msg) = super::preset::validate_preset_element(clip) {
+                err(msg, "clipPath");
+            }
+            continue;
+        }
+        let shapes: Vec<_> = clip.children().filter(|n| n.is_element()).collect();
+        let ok = matches!(shapes.as_slice(), [s] if matches!(
+            s.tag_name().name(),
+            "circle" | "ellipse" | "rect" | "path" | "polygon"
+        ));
+        if !ok {
+            err(
+                "<clipPath> must contain exactly one <circle>, <ellipse>, <rect>, <path> or <polygon>"
+                    .into(),
+                "clipPath",
+            );
+        }
+        for n in std::iter::once(clip).chain(shapes) {
+            if ["transform", "clip-rule", "fill-rule"]
+                .iter()
+                .any(|a| n.attribute(*a).is_some())
+            {
+                err(
+                    "<clipPath> and its shape cannot use transform, clip-rule or fill-rule".into(),
+                    "clipPath",
+                );
             }
         }
     }
@@ -765,21 +843,45 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_clip_path_fail_closed() {
-        let svg = r#"
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
-              <defs><clipPath id="c"><rect width="100" height="100"/></clipPath></defs>
-              <rect width="100" height="100"/>
-            </svg>
-        "#;
-        let report = validate_svg(svg);
-        assert!(!report.valid);
-        assert!(
-            report
-                .errors
-                .iter()
-                .any(|e| e.code == "disallowed_element" && e.element.as_deref() == Some("clipPath"))
-        );
+    fn validates_image_clip_paths() {
+        let svg = |defs: &str, target: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><defs>{defs}</defs>{target}</svg>"#
+            )
+        };
+        let img =
+            r#"<image href="photo.png" x="0" y="0" width="100" height="100" clip-path="url(#c)"/>"#;
+        let ok = [
+            r#"<clipPath id="c"><circle cx="50" cy="50" r="50"/></clipPath>"#,
+            r#"<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="1" rx="0.1"/></clipPath>"#,
+            r#"<clipPath id="c" data-pptx-preset="hexagon" data-pptx-frame="0 0 100 100"/>"#,
+        ];
+        for defs in ok {
+            let report = validate_svg(&svg(defs, img));
+            assert!(report.valid, "{defs}: {:?}", report.errors);
+        }
+        let bad = [
+            (
+                r#"<clipPath id="c"><rect width="100" height="100"/></clipPath>"#,
+                r#"<rect width="100" height="100" clip-path="url(#c)"/>"#,
+            ),
+            (
+                r#"<clipPath id="c"><circle r="5"/><circle r="6"/></clipPath>"#,
+                img,
+            ),
+            (r#"<clipPath id="c"><text>x</text></clipPath>"#, img),
+            (
+                r#"<clipPath id="c"><path d="M0 0 L9 9 Z" clip-rule="evenodd"/></clipPath>"#,
+                img,
+            ),
+            ("", img),
+        ];
+        for (defs, target) in bad {
+            assert!(
+                error_codes(&svg(defs, target)).contains(&"invalid_clip_path".to_string()),
+                "{defs} {target}"
+            );
+        }
     }
 
     #[test]
