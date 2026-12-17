@@ -31,12 +31,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use crate::assets;
+use crate::assets::{self, DeckGuideTopic};
 use crate::pptx::import_kit::import_pptx_kit_from_path;
 use crate::store::{
-    BrandTokens, CreateProjectInput, ExportRecord, KitSourceKind, LayoutPageType, LayoutSlot,
-    PageRhythm, Project, SaveBrandInput, SaveKitInput, SaveLayoutInput, Slide, SlideRevision,
-    SlideWithRevision, Store, UpsertSlideInput, extract_layout_slots,
+    Brand, BrandTokens, CreateProjectInput, ExportRecord, Kit, KitSourceKind, Layout,
+    LayoutPageType, LayoutSlot, PageRhythm, Project, SaveBrandInput, SaveKitInput, SaveLayoutInput,
+    Slide, SlideRevision, SlideWithRevision, Store, UpsertSlideInput, extract_layout_slots,
 };
 use crate::svg::{
     ValidationReport, load_system_fontdb, render_svg_to_png_with_fontdb_and_base, validate_svg,
@@ -59,6 +59,14 @@ impl AppState {
             store: Mutex::new(store),
             fontdb,
         }
+    }
+
+    /// Opens the store at `db_path` (or the default path) with the system fonts loaded.
+    pub fn open(db_path: Option<&Path>) -> Result<Self> {
+        Ok(Self::new(
+            Store::open_or_default(db_path)?,
+            load_system_fontdb(),
+        ))
     }
 
     pub fn in_memory_for_tests() -> Result<Self> {
@@ -224,9 +232,12 @@ pub struct ExportPptxResponse {
     pub exported_at: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DesignAssetKind {
+    #[default]
     Kit,
     Brand,
     Layout,
@@ -283,68 +294,52 @@ pub struct ListDesignAssetsResponse {
     pub layouts: Vec<LayoutSummaryItem>,
 }
 
+impl From<Kit> for KitSummaryItem {
+    fn from(k: Kit) -> Self {
+        Self {
+            id: k.id,
+            name: k.name,
+            description: k.description,
+            source_kind: k.source_kind,
+            source_ref: k.source_ref,
+            is_builtin: k.is_builtin,
+        }
+    }
+}
+
+impl From<Brand> for BrandSummaryItem {
+    fn from(b: Brand) -> Self {
+        Self {
+            id: b.id,
+            kit_id: b.kit_id,
+            name: b.name,
+            primary_color: b.tokens.colors.primary,
+            accent_color: b.tokens.colors.accent,
+            bg_color: b.tokens.colors.bg,
+            is_builtin: b.is_builtin,
+        }
+    }
+}
+
+impl From<Layout> for LayoutSummaryItem {
+    fn from(l: Layout) -> Self {
+        Self {
+            id: l.id,
+            kit_id: l.kit_id,
+            name: l.name,
+            page_type: l.page_type,
+            page_rhythm: l.page_rhythm,
+            is_builtin: l.is_builtin,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct GetDesignAssetParams {
     /// Asset kind (`kit`, `brand`, or `layout`).
     pub kind: DesignAssetKind,
     /// Asset ID (e.g. `builtin:editorial-light`, `builtin:content-kpi-hero`, or UUID).
     pub id: String,
-}
-
-/// Topic of the deck authoring guide returned by `get_deck_guide`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum DeckGuideTopic {
-    /// The full workflow (the `SKILL.md` body).
-    Overview,
-    /// How to fix each Anti-Slop validation warning, with examples.
-    AntiSlop,
-    /// PowerPoint-editable native charts.
-    NativeCharts,
-    /// PowerPoint-editable native tables.
-    NativeTables,
-    /// Built-in vector icons and image cropping.
-    IconsAndImages,
-    /// Choosing `page_rhythm` for `upsert_slide`.
-    PageRhythm,
-    /// Adding slides to an existing PPTX via `base_pptx_path`.
-    PptxRoundtrip,
-    /// The SVG contract specification.
-    SvgContract,
-    /// Strategist role instructions (structure design).
-    Strategist,
-    /// Executor role instructions (slide SVG generation).
-    Executor,
-}
-
-impl DeckGuideTopic {
-    pub const ALL: [Self; 10] = [
-        Self::Overview,
-        Self::AntiSlop,
-        Self::NativeCharts,
-        Self::NativeTables,
-        Self::IconsAndImages,
-        Self::PageRhythm,
-        Self::PptxRoundtrip,
-        Self::SvgContract,
-        Self::Strategist,
-        Self::Executor,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Overview => "overview",
-            Self::AntiSlop => "anti-slop",
-            Self::NativeCharts => "native-charts",
-            Self::NativeTables => "native-tables",
-            Self::IconsAndImages => "icons-and-images",
-            Self::PageRhythm => "page-rhythm",
-            Self::PptxRoundtrip => "pptx-roundtrip",
-            Self::SvgContract => "svg-contract",
-            Self::Strategist => "strategist",
-            Self::Executor => "executor",
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -374,7 +369,7 @@ impl From<LayoutSlot> for LayoutSlotDto {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GetDesignAssetResponse {
     pub kind: DesignAssetKind,
     pub id: String,
@@ -479,6 +474,14 @@ fn lock_store(state: &AppState) -> Result<std::sync::MutexGuard<'_, Store>, McpE
         .map_err(|_| McpError::internal_error("failed to acquire database lock", None))
 }
 
+fn internal(err: impl std::fmt::Display) -> McpError {
+    McpError::internal_error(err.to_string(), None)
+}
+
+fn invalid(err: impl std::fmt::Display) -> McpError {
+    McpError::invalid_params(err.to_string(), None)
+}
+
 fn tool_error(message: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
@@ -515,13 +518,7 @@ impl RustPptxServer {
         &self,
         Parameters(params): Parameters<GetDeckGuideParams>,
     ) -> Result<CallToolResult, McpError> {
-        let topic = params.topic.as_str();
-        let Some((uri, content)) = assets::get_deck_guide(topic) else {
-            return Err(McpError::invalid_params(
-                format!("unknown guide topic: {topic}"),
-                None,
-            ));
-        };
+        let (uri, content) = assets::get_deck_guide(params.topic);
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "<!-- {uri} -->\n{content}"
         ))]))
@@ -537,10 +534,7 @@ impl RustPptxServer {
     ) -> Result<Json<CreateProjectResponse>, McpError> {
         let store = lock_store(&self.state)?;
         if let Some(ref brand_id) = params.brand_id
-            && store
-                .get_brand(brand_id)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
-                .is_none()
+            && store.get_brand(brand_id).map_err(internal)?.is_none()
         {
             return Err(McpError::invalid_params(
                 format!("brand not found: {brand_id}"),
@@ -555,7 +549,7 @@ impl RustPptxServer {
                 design_spec: params.design_spec,
                 brand_id: params.brand_id,
             })
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            .map_err(invalid)?;
 
         Ok(Json(CreateProjectResponse {
             project_id: project.id,
@@ -573,9 +567,7 @@ impl RustPptxServer {
     )]
     fn list_projects(&self) -> Result<Json<ListProjectsResponse>, McpError> {
         let store = lock_store(&self.state)?;
-        let projects = store
-            .list_projects()
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let projects = store.list_projects().map_err(internal)?;
 
         Ok(Json(ListProjectsResponse {
             projects: projects
@@ -602,16 +594,11 @@ impl RustPptxServer {
     ) -> Result<Json<UpsertSlideResponse>, McpError> {
         let report: ValidationReport = validate_svg(&params.svg_content);
         let validation_status = report.status();
-        let validation_errors_json = report
-            .errors_json()
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let validation_errors_json = report.errors_json().map_err(internal)?;
 
         let mut store = lock_store(&self.state)?;
         if let Some(ref layout_id) = params.layout_id
-            && store
-                .get_layout(layout_id)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
-                .is_none()
+            && store.get_layout(layout_id).map_err(internal)?.is_none()
         {
             return Err(McpError::invalid_params(
                 format!("layout not found: {layout_id}"),
@@ -631,7 +618,7 @@ impl RustPptxServer {
                 validation_errors_json,
                 change_summary: params.change_summary,
             })
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            .map_err(invalid)?;
 
         let error_messages = report.errors.iter().map(ToString::to_string).collect();
         let mut warning_messages: Vec<String> =
@@ -639,14 +626,18 @@ impl RustPptxServer {
 
         if let Ok(all_slides) = store.list_slides(&slide.project_id) {
             if slide.page_rhythm == Some(PageRhythm::Dense)
-                && has_three_consecutive_dense(&all_slides, slide.page_index)
+                && has_three_consecutive(&all_slides, slide.page_index, |s| {
+                    s.page_rhythm == Some(PageRhythm::Dense)
+                })
             {
                 warning_messages.push(
                     "[consecutive_dense_slides] 3 or more consecutive 'dense' slides detected; consider inserting a 'breathing' slide for pacing".to_string(),
                 );
             }
             if let Some(ref lid) = slide.layout_id
-                && has_three_consecutive_same_layout(&all_slides, slide.page_index, lid)
+                && has_three_consecutive(&all_slides, slide.page_index, |s| {
+                    s.layout_id.as_deref() == Some(lid.as_str())
+                })
             {
                 warning_messages.push(format!(
                     "[consecutive_same_layout] 3 or more consecutive slides reuse layout '{lid}'; vary page structure to avoid monotony"
@@ -697,7 +688,7 @@ impl RustPptxServer {
         let store = lock_store(&self.state)?;
         let Some(SlideWithRevision { slide, revision }) = store
             .get_slide(&params.project_id, params.page_index)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            .map_err(internal)?
         else {
             return Err(McpError::invalid_params(
                 format!(
@@ -727,7 +718,7 @@ impl RustPptxServer {
         let rendered = tokio::task::spawn_blocking(move || {
             let found = lock_store(&state)?
                 .slide_svg_and_project_dir(&project_id, page_index)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                .map_err(internal)?;
             let Some((svg_content, project_dir)) = found else {
                 return Ok(Err(format!(
                     "slide not found: project_id={project_id}, page_index={page_index}"
@@ -809,16 +800,9 @@ impl RustPptxServer {
         let kits = if matches!(params.kind, None | Some(DesignAssetKind::Kit)) {
             store
                 .list_kits()
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .map_err(internal)?
                 .into_iter()
-                .map(|k| KitSummaryItem {
-                    id: k.id,
-                    name: k.name,
-                    description: k.description,
-                    source_kind: k.source_kind,
-                    source_ref: k.source_ref,
-                    is_builtin: k.is_builtin,
-                })
+                .map(KitSummaryItem::from)
                 .collect()
         } else {
             Vec::new()
@@ -827,17 +811,9 @@ impl RustPptxServer {
         let brands = if matches!(params.kind, None | Some(DesignAssetKind::Brand)) {
             store
                 .list_brands(params.kit_id.as_deref())
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .map_err(internal)?
                 .into_iter()
-                .map(|b| BrandSummaryItem {
-                    id: b.id,
-                    kit_id: b.kit_id,
-                    name: b.name,
-                    primary_color: b.tokens.colors.primary,
-                    accent_color: b.tokens.colors.accent,
-                    bg_color: b.tokens.colors.bg,
-                    is_builtin: b.is_builtin,
-                })
+                .map(BrandSummaryItem::from)
                 .collect()
         } else {
             Vec::new()
@@ -846,16 +822,9 @@ impl RustPptxServer {
         let layouts = if matches!(params.kind, None | Some(DesignAssetKind::Layout)) {
             store
                 .list_layouts(params.kit_id.as_deref(), params.page_type)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .map_err(internal)?
                 .into_iter()
-                .map(|l| LayoutSummaryItem {
-                    id: l.id,
-                    kit_id: l.kit_id,
-                    name: l.name,
-                    page_type: l.page_type,
-                    page_rhythm: l.page_rhythm,
-                    is_builtin: l.is_builtin,
-                })
+                .map(LayoutSummaryItem::from)
                 .collect()
         } else {
             Vec::new()
@@ -881,60 +850,39 @@ impl RustPptxServer {
             DesignAssetKind::Kit => {
                 let kit = store
                     .get_kit(&params.id)
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .map_err(internal)?
                     .ok_or_else(|| {
                         McpError::invalid_params(format!("kit not found: {}", params.id), None)
                     })?;
                 let brands = store
                     .list_brands(Some(&kit.id))
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .map_err(internal)?
                     .into_iter()
-                    .map(|b| BrandSummaryItem {
-                        id: b.id,
-                        kit_id: b.kit_id,
-                        name: b.name,
-                        primary_color: b.tokens.colors.primary,
-                        accent_color: b.tokens.colors.accent,
-                        bg_color: b.tokens.colors.bg,
-                        is_builtin: b.is_builtin,
-                    })
+                    .map(BrandSummaryItem::from)
                     .collect();
                 let layouts = store
                     .list_layouts(Some(&kit.id), None)
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .map_err(internal)?
                     .into_iter()
-                    .map(|l| LayoutSummaryItem {
-                        id: l.id,
-                        kit_id: l.kit_id,
-                        name: l.name,
-                        page_type: l.page_type,
-                        page_rhythm: l.page_rhythm,
-                        is_builtin: l.is_builtin,
-                    })
+                    .map(LayoutSummaryItem::from)
                     .collect();
                 Ok(Json(GetDesignAssetResponse {
                     kind: DesignAssetKind::Kit,
                     id: kit.id,
                     name: kit.name,
                     is_builtin: kit.is_builtin,
-                    kit_id: None,
                     description: kit.description,
                     source_kind: Some(kit.source_kind),
                     source_ref: kit.source_ref,
-                    tokens: None,
-                    guidelines: None,
-                    page_type: None,
-                    page_rhythm: None,
-                    svg_content: None,
-                    slots: Vec::new(),
                     brands,
                     layouts,
+                    ..Default::default()
                 }))
             }
             DesignAssetKind::Brand => {
                 let brand = store
                     .get_brand(&params.id)
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .map_err(internal)?
                     .ok_or_else(|| {
                         McpError::invalid_params(format!("brand not found: {}", params.id), None)
                     })?;
@@ -944,23 +892,15 @@ impl RustPptxServer {
                     name: brand.name,
                     is_builtin: brand.is_builtin,
                     kit_id: brand.kit_id,
-                    description: None,
-                    source_kind: None,
-                    source_ref: None,
                     tokens: Some(brand.tokens),
                     guidelines: brand.guidelines,
-                    page_type: None,
-                    page_rhythm: None,
-                    svg_content: None,
-                    slots: Vec::new(),
-                    brands: Vec::new(),
-                    layouts: Vec::new(),
+                    ..Default::default()
                 }))
             }
             DesignAssetKind::Layout => {
                 let layout = store
                     .get_layout(&params.id)
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                    .map_err(internal)?
                     .ok_or_else(|| {
                         McpError::invalid_params(format!("layout not found: {}", params.id), None)
                     })?;
@@ -974,17 +914,11 @@ impl RustPptxServer {
                     name: layout.name,
                     is_builtin: layout.is_builtin,
                     kit_id: layout.kit_id,
-                    description: None,
-                    source_kind: None,
-                    source_ref: None,
-                    tokens: None,
-                    guidelines: None,
                     page_type: Some(layout.page_type),
                     page_rhythm: layout.page_rhythm,
                     svg_content: Some(layout.svg_content),
                     slots,
-                    brands: Vec::new(),
-                    layouts: Vec::new(),
+                    ..Default::default()
                 }))
             }
         }
@@ -1009,7 +943,7 @@ impl RustPptxServer {
                         source_kind: params.source_kind.unwrap_or(KitSourceKind::Manual),
                         source_ref: params.source_ref,
                     })
-                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                    .map_err(invalid)?;
                 Ok(Json(SaveDesignAssetResponse {
                     kind: DesignAssetKind::Kit,
                     id: kit.id,
@@ -1030,7 +964,7 @@ impl RustPptxServer {
                         tokens,
                         guidelines: params.guidelines,
                     })
-                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                    .map_err(invalid)?;
                 Ok(Json(SaveDesignAssetResponse {
                     kind: DesignAssetKind::Brand,
                     id: brand.id,
@@ -1069,7 +1003,7 @@ impl RustPptxServer {
                         page_rhythm: params.page_rhythm,
                         svg_content,
                     })
-                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                    .map_err(invalid)?;
                 Ok(Json(SaveDesignAssetResponse {
                     kind: DesignAssetKind::Layout,
                     id: layout.id,
@@ -1114,17 +1048,18 @@ impl RustPptxServer {
     }
 }
 
-fn has_three_consecutive_same_layout(
+/// True when `target_page` sits in a run of 3+ contiguous pages that all match `pred`.
+fn has_three_consecutive(
     slides: &[SlideWithRevision],
     target_page: i64,
-    layout_id: &str,
+    pred: impl Fn(&Slide) -> bool,
 ) -> bool {
     let mut run = 0usize;
     let mut prev_page: Option<i64> = None;
     let mut includes_target = false;
     for item in slides {
         let is_contiguous = prev_page.is_none_or(|p| item.slide.page_index == p + 1);
-        if item.slide.layout_id.as_deref() == Some(layout_id) {
+        if pred(&item.slide) {
             if !is_contiguous {
                 run = 0;
                 includes_target = false;
@@ -1168,33 +1103,6 @@ fn count_off_palette_hex_colors(svg: &str, palette: &[String]) -> usize {
         }
     }
     off_palette.len()
-}
-
-fn has_three_consecutive_dense(slides: &[SlideWithRevision], target_page: i64) -> bool {
-    let mut run = 0usize;
-    let mut prev_page: Option<i64> = None;
-    let mut includes_target = false;
-    for item in slides {
-        let is_contiguous = prev_page.is_none_or(|p| item.slide.page_index == p + 1);
-        if item.slide.page_rhythm == Some(PageRhythm::Dense) {
-            if !is_contiguous {
-                run = 0;
-                includes_target = false;
-            }
-            run += 1;
-            if item.slide.page_index == target_page {
-                includes_target = true;
-            }
-            if run >= 3 && includes_target {
-                return true;
-            }
-        } else {
-            run = 0;
-            includes_target = false;
-        }
-        prev_page = Some(item.slide.page_index);
-    }
-    false
 }
 
 fn build_get_slide_response(slide: Slide, revision: SlideRevision) -> GetSlideResponse {
@@ -1315,35 +1223,25 @@ impl ServerHandler for RustPptxServer {
         let uri = request.uri.as_str();
 
         if uri == RESOURCE_SVG_CONTRACT_URI {
-            let contents = ResourceContents::TextResourceContents {
-                uri: request.uri,
-                mime_type: Some("text/markdown".to_string()),
-                text: assets::SVG_CONTRACT.to_string(),
-                meta: None,
-            };
-            return Ok(ReadResourceResult::new(vec![contents]).into());
+            return Ok(text_resource(
+                request.uri,
+                "text/markdown",
+                assets::SVG_CONTRACT,
+            ));
         }
 
         if let Some(name) = uri.strip_prefix("rust-pptx://templates/")
             && let Some(tpl) = assets::get_template(name)
         {
-            let contents = ResourceContents::TextResourceContents {
-                uri: request.uri,
-                mime_type: Some("image/svg+xml".to_string()),
-                text: tpl.content.to_string(),
-                meta: None,
-            };
-            return Ok(ReadResourceResult::new(vec![contents]).into());
+            return Ok(text_resource(request.uri, "image/svg+xml", tpl.content));
         }
 
         if let Some(skill_file) = assets::get_skill_file(uri) {
-            let contents = ResourceContents::TextResourceContents {
-                uri: request.uri,
-                mime_type: Some(skill_file.mime_type.to_string()),
-                text: skill_file.content.to_string(),
-                meta: None,
-            };
-            return Ok(ReadResourceResult::new(vec![contents]).into());
+            return Ok(text_resource(
+                request.uri,
+                skill_file.mime_type,
+                skill_file.content,
+            ));
         }
 
         if let Some(rest) = uri.strip_prefix("rust-pptx://projects/")
@@ -1351,18 +1249,13 @@ impl ServerHandler for RustPptxServer {
             && !project_id.is_empty()
         {
             let store = lock_store(&self.state)?;
-            let Some(project) = store
-                .get_project(project_id)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
-            else {
+            let Some(project) = store.get_project(project_id).map_err(internal)? else {
                 return Err(McpError::resource_not_found(
                     format!("project not found: {project_id}"),
                     None,
                 ));
             };
-            let slides = store
-                .list_slides(project_id)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            let slides = store.list_slides(project_id).map_err(internal)?;
 
             let payload = json!({
                 "project": project,
@@ -1376,14 +1269,11 @@ impl ServerHandler for RustPptxServer {
                 })).collect::<Vec<_>>(),
             });
 
-            let contents = ResourceContents::TextResourceContents {
-                uri: request.uri,
-                mime_type: Some("application/json".to_string()),
-                text: serde_json::to_string_pretty(&payload)
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-                meta: None,
-            };
-            return Ok(ReadResourceResult::new(vec![contents]).into());
+            return Ok(text_resource(
+                request.uri,
+                "application/json",
+                serde_json::to_string_pretty(&payload).map_err(internal)?,
+            ));
         }
 
         Err(McpError::resource_not_found(
@@ -1414,6 +1304,16 @@ impl ServerHandler for RustPptxServer {
             ))
         }
     }
+}
+
+fn text_resource(uri: String, mime_type: &str, text: impl Into<String>) -> ReadResourceResponse {
+    let contents = ResourceContents::TextResourceContents {
+        uri,
+        mime_type: Some(mime_type.to_string()),
+        text: text.into(),
+        meta: None,
+    };
+    ReadResourceResult::new(vec![contents]).into()
 }
 
 fn build_deck_skill() -> Skill {
@@ -1453,9 +1353,7 @@ pub fn build_router(state: Arc<AppState>, config: StreamableHttpServerConfig) ->
 
 /// Starts the Streamable HTTP MCP server bound strictly to `127.0.0.1:<port>`.
 pub async fn serve_http(port: u16, db_path: Option<&Path>) -> Result<()> {
-    let store = Store::open_or_default(db_path)?;
-    let fontdb = load_system_fontdb();
-    let state = Arc::new(AppState::new(store, fontdb));
+    let state = Arc::new(AppState::open(db_path)?);
 
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     let listener = TcpListener::bind(addr).await?;
@@ -1501,9 +1399,7 @@ pub async fn serve_stdio(db_path: Option<&Path>, web_port: Option<u16>) -> Resul
         ensure_web_daemon_running(port, db_path).await;
     }
 
-    let store = Store::open_or_default(db_path)?;
-    let fontdb = load_system_fontdb();
-    let state = Arc::new(AppState::new(store, fontdb));
+    let state = Arc::new(AppState::open(db_path)?);
 
     let running = rmcp::serve_server(RustPptxServer::new(state), rmcp::transport::io::stdio())
         .await
@@ -1578,12 +1474,13 @@ async fn ensure_web_daemon_running(port: u16, db_path: Option<&Path>) {
     }
 }
 
+/// `serve.pid` next to the database file.
 fn pid_file_path(db_path: Option<&Path>) -> Option<PathBuf> {
-    if let Some(db) = db_path {
-        return Some(db.with_file_name("serve.pid"));
-    }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".rust-pptx").join("serve.pid"))
+    let db = match db_path {
+        Some(db) => db.to_path_buf(),
+        None => crate::store::default_db_path().ok()?,
+    };
+    Some(db.with_file_name("serve.pid"))
 }
 
 async fn shutdown_signal() {
@@ -2135,20 +2032,6 @@ mod tests {
         drop(writer);
         drop(lines);
         server_task.abort();
-    }
-
-    #[test]
-    fn deck_guide_topic_enum_matches_asset_topics() {
-        let enum_topics: Vec<&str> = DeckGuideTopic::ALL.iter().map(|t| t.as_str()).collect();
-        let asset_topics: Vec<&str> = assets::DECK_GUIDE_TOPICS.iter().map(|(t, _)| *t).collect();
-        assert_eq!(enum_topics, asset_topics);
-        for topic in DeckGuideTopic::ALL {
-            assert_eq!(
-                serde_json::to_value(topic).expect("serialize topic"),
-                json!(topic.as_str()),
-                "serde name and as_str() differ"
-            );
-        }
     }
 
     /// Claude Code probes with `server/discover` (protocol 2026-07-28) and reads `instructions`

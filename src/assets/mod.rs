@@ -3,6 +3,9 @@
 pub mod design_kits;
 pub mod icons;
 
+use rmcp::schemars;
+use serde::{Deserialize, Serialize};
+
 /// Strategist role prompt for creating presentation design specifications (`design_spec`).
 pub const STRATEGIST_PROMPT: &str = include_str!("../../assets/prompts/strategist.md");
 
@@ -177,45 +180,63 @@ pub fn list_deck_skill_files() -> &'static [SkillFileAsset] {
     DECK_SKILL_FILES
 }
 
-/// Guide topics served by the `get_deck_guide` tool, each mapped to one `skill://` file.
-/// `overview` is the skill body itself; the rest are the detail files that `SKILL.md`
-/// lists in its index, so the tool, the index, and `skills/list` share one source.
-pub const DECK_GUIDE_TOPICS: &[(&str, &str)] = &[
-    ("overview", DECK_SKILL_URI),
-    (
-        "anti-slop",
-        "skill://rust-pptx-deck/references/anti-slop.md",
-    ),
-    (
-        "native-charts",
-        "skill://rust-pptx-deck/references/native-charts.md",
-    ),
-    (
-        "native-tables",
-        "skill://rust-pptx-deck/references/native-tables.md",
-    ),
-    (
-        "icons-and-images",
-        "skill://rust-pptx-deck/references/icons-and-images.md",
-    ),
-    (
-        "page-rhythm",
-        "skill://rust-pptx-deck/references/page-rhythm.md",
-    ),
-    (
-        "pptx-roundtrip",
-        "skill://rust-pptx-deck/references/pptx-roundtrip.md",
-    ),
-    (
-        "svg-contract",
-        "skill://rust-pptx-deck/references/svg-contract.md",
-    ),
-    (
-        "strategist",
-        "skill://rust-pptx-deck/references/strategist.md",
-    ),
-    ("executor", "skill://rust-pptx-deck/references/executor.md"),
-];
+/// Topic of the deck authoring guide returned by the `get_deck_guide` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeckGuideTopic {
+    /// The full workflow (the `SKILL.md` body).
+    Overview,
+    /// How to fix each Anti-Slop validation warning, with examples.
+    AntiSlop,
+    /// PowerPoint-editable native charts.
+    NativeCharts,
+    /// PowerPoint-editable native tables.
+    NativeTables,
+    /// Built-in vector icons and image cropping.
+    IconsAndImages,
+    /// Choosing `page_rhythm` for `upsert_slide`.
+    PageRhythm,
+    /// Adding slides to an existing PPTX via `base_pptx_path`.
+    PptxRoundtrip,
+    /// The SVG contract specification.
+    SvgContract,
+    /// Strategist role instructions (structure design).
+    Strategist,
+    /// Executor role instructions (slide SVG generation).
+    Executor,
+}
+
+impl DeckGuideTopic {
+    pub const ALL: [Self; 10] = [
+        Self::Overview,
+        Self::AntiSlop,
+        Self::NativeCharts,
+        Self::NativeTables,
+        Self::IconsAndImages,
+        Self::PageRhythm,
+        Self::PptxRoundtrip,
+        Self::SvgContract,
+        Self::Strategist,
+        Self::Executor,
+    ];
+
+    /// The `skill://` file that serves this topic. `overview` is the skill body itself; the rest
+    /// are the detail files that `SKILL.md` lists in its index.
+    pub fn uri(self) -> &'static str {
+        match self {
+            Self::Overview => DECK_SKILL_URI,
+            Self::AntiSlop => "skill://rust-pptx-deck/references/anti-slop.md",
+            Self::NativeCharts => "skill://rust-pptx-deck/references/native-charts.md",
+            Self::NativeTables => "skill://rust-pptx-deck/references/native-tables.md",
+            Self::IconsAndImages => "skill://rust-pptx-deck/references/icons-and-images.md",
+            Self::PageRhythm => "skill://rust-pptx-deck/references/page-rhythm.md",
+            Self::PptxRoundtrip => "skill://rust-pptx-deck/references/pptx-roundtrip.md",
+            Self::SvgContract => "skill://rust-pptx-deck/references/svg-contract.md",
+            Self::Strategist => "skill://rust-pptx-deck/references/strategist.md",
+            Self::Executor => "skill://rust-pptx-deck/references/executor.md",
+        }
+    }
+}
 
 /// Upper bound on `server_instructions()` length in characters. Claude Code cuts server
 /// instructions at 4,096 characters; this leaves room for later edits to `SKILL.md`.
@@ -242,15 +263,16 @@ pub fn server_instructions() -> String {
     )
 }
 
-/// Looks up the guide text for a `get_deck_guide` topic.
-pub fn get_deck_guide(topic: &str) -> Option<(&'static str, &'static str)> {
-    let (_, uri) = DECK_GUIDE_TOPICS.iter().find(|(t, _)| *t == topic)?;
-    let content = if *uri == DECK_SKILL_URI {
+/// Returns `(uri, markdown)` for a `get_deck_guide` topic.
+pub fn get_deck_guide(topic: DeckGuideTopic) -> (&'static str, &'static str) {
+    let uri = topic.uri();
+    let content = if uri == DECK_SKILL_URI {
         deck_skill_body()
     } else {
-        get_skill_file(uri)?.content
+        // Tests guarantee every topic maps to a bundled file.
+        get_skill_file(uri).map_or("", |f| f.content)
     };
-    Some((uri, content))
+    (uri, content)
 }
 
 /// Looks up a bundled `skill://` file by URI.
@@ -296,23 +318,24 @@ mod tests {
     #[test]
     fn every_guide_topic_resolves_and_is_indexed_in_skill_md() {
         let body = deck_skill_body();
-        for (topic, uri) in DECK_GUIDE_TOPICS {
-            let (got_uri, content) = get_deck_guide(topic).expect("topic resolves");
-            assert_eq!(got_uri, *uri);
-            assert!(!content.trim().is_empty(), "empty guide for {topic}");
-            if *topic != "overview" {
+        for topic in DeckGuideTopic::ALL {
+            let (uri, content) = get_deck_guide(topic);
+            let name = serde_json::to_value(topic).expect("serialize topic");
+            let name = name.as_str().expect("topic name");
+            assert!(!content.trim().is_empty(), "empty guide for {name}");
+            if topic != DeckGuideTopic::Overview {
                 assert!(
-                    body.contains(&format!("`{topic}`")),
-                    "SKILL.md index does not mention `{topic}`"
+                    body.contains(&format!("`{name}`")),
+                    "SKILL.md index does not mention `{name}`"
                 );
                 let rel = uri
                     .strip_prefix("skill://rust-pptx-deck/")
                     .expect("skill uri");
+                assert_eq!(rel, format!("references/{name}.md"));
                 assert!(body.contains(rel), "SKILL.md index does not mention {rel}");
                 assert_eq!(get_skill_file(uri).expect("skill file").content, content);
             }
         }
-        assert!(get_deck_guide("unknown").is_none());
     }
 
     #[test]
@@ -320,7 +343,7 @@ mod tests {
         for file in list_deck_skill_files() {
             if file.uri.contains("/references/") {
                 assert!(
-                    DECK_GUIDE_TOPICS.iter().any(|(_, uri)| *uri == file.uri),
+                    DeckGuideTopic::ALL.iter().any(|t| t.uri() == file.uri),
                     "{} has no get_deck_guide topic",
                     file.uri
                 );
