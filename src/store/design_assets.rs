@@ -20,20 +20,9 @@ pub fn extract_layout_slots(svg_content: &str) -> Vec<LayoutSlot> {
     };
     let mut slots = Vec::new();
     for node in doc.descendants().filter(|n| n.is_element()) {
-        let Some(bounds_raw) = node.attribute("data-pptx-bounds") else {
+        let Some((x, y, width, height)) = crate::svg::pptx_bounds(node) else {
             continue;
         };
-        let nums: Vec<f64> = bounds_raw
-            .split_whitespace()
-            .filter_map(|part| part.parse::<f64>().ok())
-            .collect();
-        if nums.len() != 4
-            || !nums.iter().all(|v| v.is_finite())
-            || nums[2] <= 0.0
-            || nums[3] <= 0.0
-        {
-            continue;
-        }
         let placeholder = node
             .attribute("data-pptx-placeholder")
             .or_else(|| node.attribute("id"))
@@ -41,10 +30,10 @@ pub fn extract_layout_slots(svg_content: &str) -> Vec<LayoutSlot> {
             .to_string();
         slots.push(LayoutSlot {
             placeholder,
-            x: nums[0],
-            y: nums[1],
-            width: nums[2],
-            height: nums[3],
+            x,
+            y,
+            width,
+            height,
         });
     }
     slots

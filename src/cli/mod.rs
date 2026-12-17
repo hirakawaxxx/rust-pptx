@@ -409,11 +409,11 @@ fn run_check(files: &[PathBuf], as_json: bool) -> Result<()> {
             } else {
                 println!("FAIL  {}", path.display());
                 for err in &report.errors {
-                    println!("  - [{}] {}", err.code, err.message);
+                    println!("  - {err}");
                 }
             }
             for warn in &report.warnings {
-                println!("  ! [{}] {}", warn.code, warn.message);
+                println!("  ! {warn}");
             }
         }
     }

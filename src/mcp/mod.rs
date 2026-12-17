@@ -602,14 +602,9 @@ impl RustPptxServer {
     ) -> Result<Json<UpsertSlideResponse>, McpError> {
         let report: ValidationReport = validate_svg(&params.svg_content);
         let validation_status = report.status();
-        let validation_errors_json = if report.errors.is_empty() {
-            None
-        } else {
-            Some(
-                serde_json::to_string(&report.errors)
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?,
-            )
-        };
+        let validation_errors_json = report
+            .errors_json()
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
 
         let mut store = lock_store(&self.state)?;
         if let Some(ref layout_id) = params.layout_id
@@ -623,7 +618,6 @@ impl RustPptxServer {
                 None,
             ));
         }
-        let svg_for_brand_check = params.svg_content.clone();
         let SlideWithRevision { slide, revision } = store
             .upsert_slide(UpsertSlideInput {
                 project_id: params.project_id,
@@ -639,16 +633,9 @@ impl RustPptxServer {
             })
             .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
 
-        let error_messages = report
-            .errors
-            .iter()
-            .map(|err| format!("[{}] {}", err.code, err.message))
-            .collect();
-        let mut warning_messages: Vec<String> = report
-            .warnings
-            .iter()
-            .map(|warn| format!("[{}] {}", warn.code, warn.message))
-            .collect();
+        let error_messages = report.errors.iter().map(ToString::to_string).collect();
+        let mut warning_messages: Vec<String> =
+            report.warnings.iter().map(ToString::to_string).collect();
 
         if let Ok(all_slides) = store.list_slides(&slide.project_id) {
             if slide.page_rhythm == Some(PageRhythm::Dense)
@@ -672,7 +659,7 @@ impl RustPptxServer {
             && let Ok(Some(brand)) = store.get_brand(brand_id)
         {
             let drift = count_off_palette_hex_colors(
-                &svg_for_brand_check,
+                &revision.svg_content,
                 &brand.tokens.colors.normalized_hex_palette(),
             );
             if drift >= 3 {
@@ -738,22 +725,13 @@ impl RustPptxServer {
         let scale = params.scale.unwrap_or(0.5);
 
         let rendered = tokio::task::spawn_blocking(move || {
-            let (svg_content, project_dir) = {
-                let store = lock_store(&state)?;
-                let Some(item) = store
-                    .get_slide(&project_id, page_index)
-                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
-                else {
-                    return Ok(Err(format!(
-                        "slide not found: project_id={project_id}, page_index={page_index}"
-                    )));
-                };
-                let project_dir = store
-                    .get_project(&project_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|p| p.project_dir);
-                (item.revision.svg_content, project_dir)
+            let found = lock_store(&state)?
+                .slide_svg_and_project_dir(&project_id, page_index)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            let Some((svg_content, project_dir)) = found else {
+                return Ok(Err(format!(
+                    "slide not found: project_id={project_id}, page_index={page_index}"
+                )));
             };
 
             Ok::<_, McpError>(
@@ -1073,7 +1051,7 @@ impl RustPptxServer {
                     let msg = report
                         .errors
                         .into_iter()
-                        .map(|e| format!("[{}] {}", e.code, e.message))
+                        .map(|e| e.to_string())
                         .collect::<Vec<_>>()
                         .join("; ");
                     return Err(McpError::invalid_params(

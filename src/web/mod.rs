@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 use axum::{
     Json, Router,
@@ -14,8 +14,8 @@ use serde_json::json;
 use crate::mcp::AppState;
 use crate::pptx::{export_project_to_bytes, export_project_to_file};
 use crate::store::{
-    ExportRecord, LayoutPageType, PageRhythm, Project, Slide, SlideRevision, UpsertSlideInput,
-    extract_layout_slots,
+    ExportRecord, LayoutPageType, PageRhythm, Project, Slide, SlideRevision, Store,
+    UpsertSlideInput, extract_layout_slots,
 };
 use crate::svg::{ValidationError, render_svg_to_png_with_fontdb_and_base, validate_svg};
 
@@ -160,254 +160,215 @@ fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
+/// Handler error rendered as `{"error": ...}` with its status code.
+struct ApiError(StatusCode, String);
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self(status, message.into())
+    }
+
+    fn internal(err: impl std::fmt::Display) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+    }
+
+    fn bad_request(err: impl std::fmt::Display) -> Self {
+        Self(StatusCode::BAD_REQUEST, err.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        api_error(self.0, self.1)
+    }
+}
+
+type ApiResult = Result<Response, ApiError>;
+
+fn lock_store(state: &AppState) -> Result<MutexGuard<'_, Store>, ApiError> {
+    state
+        .store
+        .lock()
+        .map_err(|_| ApiError::internal("database lock poisoned"))
+}
+
+/// Runs `f` on the blocking pool; a panicked task becomes a 500.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(ApiError::internal)?
+}
+
 async fn serve_index() -> Html<&'static str> {
     Html(include_str!("../../web/index.html"))
 }
 
-async fn list_projects(State(state): State<Arc<AppState>>) -> Response {
-    let result = tokio::task::spawn_blocking(move || {
-        let store = state
-            .store
-            .lock()
-            .map_err(|_| "database lock poisoned".to_string())?;
-        store.list_project_summaries().map_err(|e| e.to_string())
+async fn list_projects(State(state): State<Arc<AppState>>) -> ApiResult {
+    let items = blocking(move || {
+        lock_store(&state)?
+            .list_project_summaries()
+            .map_err(ApiError::internal)
     })
-    .await;
-
-    match result {
-        Ok(Ok(items)) => Json(json!({ "projects": items })).into_response(),
-        Ok(Err(msg)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, msg),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    }
+    .await?;
+    Ok(Json(json!({ "projects": items })).into_response())
 }
 
 async fn get_project_detail(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
-) -> Response {
-    let Ok(store) = state.store.lock() else {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-    };
-
-    let project = match store.get_project(&project_id) {
-        Ok(Some(p)) => p,
-        Ok(None) => {
-            return api_error(
+) -> ApiResult {
+    let store = lock_store(&state)?;
+    let project = store
+        .get_project(&project_id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| {
+            ApiError::new(
                 StatusCode::NOT_FOUND,
                 format!("project not found: {project_id}"),
-            );
-        }
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
+            )
+        })?;
+    let active_slides = store.list_slides(&project_id).map_err(ApiError::internal)?;
+    let exports = store
+        .list_exports(&project_id)
+        .map_err(ApiError::internal)?;
 
-    let active_slides = match store.list_slides(&project_id) {
-        Ok(s) => s,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
-    let exports = match store.list_exports(&project_id) {
-        Ok(e) => e,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
+    let slides = active_slides
+        .into_iter()
+        .map(|item| {
+            Ok(SlideDetail {
+                revisions: store
+                    .list_slide_revisions(&item.slide.id)
+                    .map_err(ApiError::internal)?,
+                slide: item.slide,
+                active_revision: item.revision,
+            })
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
 
-    let mut slides = Vec::with_capacity(active_slides.len());
-    for item in active_slides {
-        let revisions = match store.list_slide_revisions(&item.slide.id) {
-            Ok(revs) => revs,
-            Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        };
-        slides.push(SlideDetail {
-            slide: item.slide,
-            active_revision: item.revision,
-            revisions,
-        });
-    }
-
-    Json(ProjectDetailResponse {
+    Ok(Json(ProjectDetailResponse {
         project,
         slides,
         exports,
     })
-    .into_response()
+    .into_response())
 }
 
 async fn upsert_slide(
     State(state): State<Arc<AppState>>,
     AxumPath((project_id, page_index)): AxumPath<(String, i64)>,
     Json(payload): Json<UpsertSlidePayload>,
-) -> Response {
+) -> ApiResult {
     let report = validate_svg(&payload.svg_content);
-    let validation_status = report.status();
-    let validation_errors_json = if report.errors.is_empty() {
-        None
-    } else {
-        match serde_json::to_string(&report.errors) {
-            Ok(s) => Some(s),
-            Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        }
-    };
+    let validation_errors_json = report.errors_json().map_err(ApiError::internal)?;
 
-    let Ok(mut store) = state.store.lock() else {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-    };
+    let saved = lock_store(&state)?
+        .upsert_slide(UpsertSlideInput {
+            project_id,
+            page_index,
+            title: payload.title,
+            page_rhythm: payload.page_rhythm,
+            layout_id: None,
+            svg_content: payload.svg_content,
+            speaker_notes: payload.speaker_notes,
+            validation_status: report.status(),
+            validation_errors_json,
+            change_summary: payload.change_summary,
+        })
+        .map_err(ApiError::bad_request)?;
 
-    let saved = match store.upsert_slide(UpsertSlideInput {
-        project_id,
-        page_index,
-        title: payload.title,
-        page_rhythm: payload.page_rhythm,
-        layout_id: None,
-        svg_content: payload.svg_content,
-        speaker_notes: payload.speaker_notes,
-        validation_status,
-        validation_errors_json,
-        change_summary: payload.change_summary,
-    }) {
-        Ok(item) => item,
-        Err(err) => return api_error(StatusCode::BAD_REQUEST, err.to_string()),
-    };
-
-    Json(UpsertSlideApiResponse {
+    Ok(Json(UpsertSlideApiResponse {
         slide: saved.slide,
         revision: saved.revision,
         valid: report.valid,
         errors: report.errors,
         warnings: report.warnings,
     })
-    .into_response()
+    .into_response())
 }
 
 async fn rollback_slide(
     State(state): State<Arc<AppState>>,
     AxumPath((project_id, page_index)): AxumPath<(String, i64)>,
     Json(payload): Json<RollbackPayload>,
-) -> Response {
-    let Ok(mut store) = state.store.lock() else {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-    };
-
-    match store.rollback_slide_revision(&project_id, page_index, payload.revision_no) {
-        Ok(item) => Json(item).into_response(),
-        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
-    }
+) -> ApiResult {
+    let item = lock_store(&state)?
+        .rollback_slide_revision(&project_id, page_index, payload.revision_no)
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(item).into_response())
 }
 
 async fn preview_slide_png(
     State(state): State<Arc<AppState>>,
     AxumPath((project_id, page_index)): AxumPath<(String, i64)>,
     Query(query): Query<PreviewQuery>,
-) -> Response {
+) -> ApiResult {
     let scale = query.scale.unwrap_or(1.0);
-    let rendered = tokio::task::spawn_blocking(move || {
-        let (svg_content, project_dir) = {
-            let store = state.store.lock().map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "database lock poisoned".to_string(),
-                )
-            })?;
-            let svg = match store.get_slide(&project_id, page_index) {
-                Ok(Some(item)) => item.revision.svg_content,
-                Ok(None) => {
-                    return Err((
-                        StatusCode::NOT_FOUND,
-                        format!("slide not found: project={project_id}, page={page_index}"),
-                    ));
-                }
-                Err(err) => return Err((StatusCode::INTERNAL_SERVER_ERROR, err.to_string())),
-            };
-            let project_dir = store
-                .get_project(&project_id)
-                .ok()
-                .flatten()
-                .and_then(|p| p.project_dir);
-            (svg, project_dir)
+    let png = blocking(move || {
+        let found = lock_store(&state)?
+            .slide_svg_and_project_dir(&project_id, page_index)
+            .map_err(ApiError::internal)?;
+        let Some((svg_content, project_dir)) = found else {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                format!("slide not found: project={project_id}, page={page_index}"),
+            ));
         };
-
         render_svg_to_png_with_fontdb_and_base(
             &svg_content,
             scale,
             Arc::clone(&state.fontdb),
             project_dir.as_deref().map(std::path::Path::new),
         )
-        .map_err(|err| (StatusCode::BAD_REQUEST, format!("PNG render failed: {err}")))
+        .map_err(|err| ApiError::bad_request(format!("PNG render failed: {err}")))
     })
-    .await;
+    .await?;
 
-    match rendered {
-        Ok(Ok(png)) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            png.bytes,
-        )
-            .into_response(),
-        Ok(Err((status, msg))) => api_error(status, msg),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    }
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        png.bytes,
+    )
+        .into_response())
 }
 
 async fn export_pptx_to_path(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
     Json(payload): Json<ExportPathPayload>,
-) -> Response {
-    let result = tokio::task::spawn_blocking(move || {
-        let store = state.store.lock().map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "database lock poisoned".to_string(),
-            )
-        })?;
-        export_project_to_file(&store, &project_id, &payload.output_path).map_err(|err| {
-            (
-                StatusCode::BAD_REQUEST,
-                format!("PPTX export failed: {err}"),
-            )
-        })
+) -> ApiResult {
+    let record = blocking(move || {
+        export_project_to_file(&*lock_store(&state)?, &project_id, &payload.output_path)
+            .map_err(|err| ApiError::bad_request(format!("PPTX export failed: {err}")))
     })
-    .await;
-
-    match result {
-        Ok(Ok(record)) => Json(record).into_response(),
-        Ok(Err((status, msg))) => api_error(status, msg),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    }
+    .await?;
+    Ok(Json(record).into_response())
 }
 
 async fn download_pptx(
     State(state): State<Arc<AppState>>,
     AxumPath(project_id): AxumPath<String>,
-) -> Response {
+) -> ApiResult {
     let filename = format!("{}.pptx", sanitize_filename(&project_id));
     let filename_for_task = filename.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let store = state.store.lock().map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "database lock poisoned".to_string(),
-            )
-        })?;
-        export_project_to_bytes(&store, &project_id, "browser-download", &filename_for_task)
-            .map(|(b, _)| b)
-            .map_err(|err| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    format!("PPTX export failed: {err}"),
-                )
-            })
+    let bytes = blocking(move || {
+        export_project_to_bytes(
+            &*lock_store(&state)?,
+            &project_id,
+            "browser-download",
+            &filename_for_task,
+        )
+        .map(|(b, _)| b)
+        .map_err(|err| ApiError::bad_request(format!("PPTX export failed: {err}")))
     })
-    .await;
-
-    let bytes = match result {
-        Ok(Ok(b)) => b,
-        Ok(Err((status, msg))) => return api_error(status, msg),
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
+    .await?;
 
     let disposition = format!("attachment; filename=\"{filename}\"");
-    (
+    Ok((
         StatusCode::OK,
         [
             (
@@ -420,7 +381,7 @@ async fn download_pptx(
         ],
         bytes,
     )
-        .into_response()
+        .into_response())
 }
 
 fn sanitize_filename(raw: &str) -> String {
@@ -444,92 +405,71 @@ fn sanitize_filename(raw: &str) -> String {
 async fn list_design_assets_api(
     State(state): State<Arc<AppState>>,
     Query(query): Query<DesignAssetsQuery>,
-) -> Response {
-    let Ok(store) = state.store.lock() else {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
-    };
-    let kits = match store.list_kits() {
-        Ok(v) => v,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
-    let brands = match store.list_brands(query.kit_id.as_deref()) {
-        Ok(v) => v,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
-    let layouts = match store.list_layouts(query.kit_id.as_deref(), query.page_type) {
-        Ok(v) => v,
-        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
-    Json(json!({
-        "kits": kits,
-        "brands": brands,
-        "layouts": layouts,
+) -> ApiResult {
+    let store = lock_store(&state)?;
+    let kit_id = query.kit_id.as_deref();
+    Ok(Json(json!({
+        "kits": store.list_kits().map_err(ApiError::internal)?,
+        "brands": store.list_brands(kit_id).map_err(ApiError::internal)?,
+        "layouts": store.list_layouts(kit_id, query.page_type).map_err(ApiError::internal)?,
     }))
-    .into_response()
+    .into_response())
 }
 
 async fn get_design_asset_detail_api(
     State(state): State<Arc<AppState>>,
     AxumPath((kind, id)): AxumPath<(String, String)>,
-) -> Response {
-    let Ok(store) = state.store.lock() else {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "database lock poisoned");
+) -> ApiResult {
+    let store = lock_store(&state)?;
+    let not_found = || ApiError::new(StatusCode::NOT_FOUND, format!("{kind} not found: {id}"));
+    let parent_kit =
+        |kit_id: Option<&str>| kit_id.and_then(|kid| store.get_kit(kid).ok().flatten());
+    let body = match kind.as_str() {
+        "kit" => {
+            let kit = store
+                .get_kit(&id)
+                .map_err(ApiError::internal)?
+                .ok_or_else(not_found)?;
+            let brands = store.list_brands(Some(&kit.id)).unwrap_or_default();
+            let layouts = store.list_layouts(Some(&kit.id), None).unwrap_or_default();
+            json!({
+                "kind": "kit",
+                "kit": kit,
+                "brands": brands,
+                "layouts": layouts,
+            })
+        }
+        "brand" => {
+            let brand = store
+                .get_brand(&id)
+                .map_err(ApiError::internal)?
+                .ok_or_else(not_found)?;
+            json!({
+                "kind": "brand",
+                "kit": parent_kit(brand.kit_id.as_deref()),
+                "brand": brand,
+            })
+        }
+        "layout" => {
+            let layout = store
+                .get_layout(&id)
+                .map_err(ApiError::internal)?
+                .ok_or_else(not_found)?;
+            json!({
+                "kind": "layout",
+                "kit": parent_kit(layout.kit_id.as_deref()),
+                "slots": extract_layout_slots(&layout.svg_content),
+                "layout": layout,
+            })
+        }
+        other => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                format!("invalid design asset kind: {other} (expected kit, brand, or layout)"),
+            ));
+        }
     };
-    match kind.as_str() {
-        "kit" => match store.get_kit(&id) {
-            Ok(Some(kit)) => {
-                let brands = store.list_brands(Some(&kit.id)).unwrap_or_default();
-                let layouts = store.list_layouts(Some(&kit.id), None).unwrap_or_default();
-                Json(json!({
-                    "kind": "kit",
-                    "kit": kit,
-                    "brands": brands,
-                    "layouts": layouts,
-                }))
-                .into_response()
-            }
-            Ok(None) => api_error(StatusCode::NOT_FOUND, format!("kit not found: {id}")),
-            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        },
-        "brand" => match store.get_brand(&id) {
-            Ok(Some(brand)) => {
-                let kit = brand
-                    .kit_id
-                    .as_deref()
-                    .and_then(|kid| store.get_kit(kid).ok().flatten());
-                Json(json!({
-                    "kind": "brand",
-                    "brand": brand,
-                    "kit": kit,
-                }))
-                .into_response()
-            }
-            Ok(None) => api_error(StatusCode::NOT_FOUND, format!("brand not found: {id}")),
-            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        },
-        "layout" => match store.get_layout(&id) {
-            Ok(Some(layout)) => {
-                let kit = layout
-                    .kit_id
-                    .as_deref()
-                    .and_then(|kid| store.get_kit(kid).ok().flatten());
-                let slots = extract_layout_slots(&layout.svg_content);
-                Json(json!({
-                    "kind": "layout",
-                    "layout": layout,
-                    "kit": kit,
-                    "slots": slots,
-                }))
-                .into_response()
-            }
-            Ok(None) => api_error(StatusCode::NOT_FOUND, format!("layout not found: {id}")),
-            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        },
-        other => api_error(
-            StatusCode::BAD_REQUEST,
-            format!("invalid design asset kind: {other} (expected kit, brand, or layout)"),
-        ),
-    }
+    Ok(Json(body).into_response())
 }
 
 #[cfg(test)]

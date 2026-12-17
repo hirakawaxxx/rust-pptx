@@ -72,6 +72,35 @@ pub fn safe_usvg_resolvers_with_base<'a>(
     }
 }
 
+/// Reads a node's `data-pptx-bounds="x y w h"`; `None` unless all four are finite and w, h > 0.
+pub fn pptx_bounds(node: roxmltree::Node<'_, '_>) -> Option<(f64, f64, f64, f64)> {
+    let nums: Vec<f64> = node
+        .attribute("data-pptx-bounds")?
+        .split_whitespace()
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    (nums.len() == 4 && nums.iter().all(|v| v.is_finite()) && nums[2] > 0.0 && nums[3] > 0.0)
+        .then(|| (nums[0], nums[1], nums[2], nums[3]))
+}
+
+/// Numeric attribute with an optional `px` suffix.
+pub(crate) fn attr_num(node: roxmltree::Node<'_, '_>, name: &str) -> Option<f64> {
+    let raw = node.attribute(name)?.trim();
+    raw.strip_suffix("px").unwrap_or(raw).parse::<f64>().ok()
+}
+
+/// Parses a hex or CSS color to RGB; `none` and `url(...)` paints yield `None`.
+pub(crate) fn parse_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") || trimmed.starts_with("url(") {
+        return None;
+    }
+    trimmed
+        .parse::<svgtypes::Color>()
+        .ok()
+        .map(|c| (c.red, c.green, c.blue))
+}
+
 /// Parses an SVG document using `resvg::usvg` with safe href resolution.
 pub fn parse_svg(svg: &str) -> Result<Tree> {
     let options = Options::default();

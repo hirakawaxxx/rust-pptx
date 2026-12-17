@@ -378,6 +378,23 @@ impl Store {
         Ok(SlideWithRevision { slide, revision })
     }
 
+    /// The active SVG of a slide plus its project's `project_dir` (base for relative image hrefs).
+    pub fn slide_svg_and_project_dir(
+        &self,
+        project_id: &str,
+        page_index: i64,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let Some(item) = self.get_slide(project_id, page_index)? else {
+            return Ok(None);
+        };
+        let project_dir = self
+            .get_project(project_id)
+            .ok()
+            .flatten()
+            .and_then(|p| p.project_dir);
+        Ok(Some((item.revision.svg_content, project_dir)))
+    }
+
     /// Fetches a slide and its currently active revision by `(project_id, page_index)`.
     pub fn get_slide(
         &self,

@@ -2550,19 +2550,10 @@ fn parse_percent_or_unit(raw: &str) -> Option<f64> {
 }
 
 fn parse_node_or_parent_bounds(node: Node<'_, '_>) -> Option<(f64, f64, f64, f64)> {
-    for candidate in [Some(node), node.parent_element()].into_iter().flatten() {
-        let Some(raw) = candidate.attribute("data-pptx-bounds") else {
-            continue;
-        };
-        let nums: Vec<f64> = raw
-            .split_whitespace()
-            .filter_map(|s| s.parse::<f64>().ok())
-            .collect();
-        if nums.len() == 4 && nums.iter().all(|v| v.is_finite()) && nums[2] > 0.0 && nums[3] > 0.0 {
-            return Some((nums[0], nums[1], nums[2], nums[3]));
-        }
-    }
-    None
+    [Some(node), node.parent_element()]
+        .into_iter()
+        .flatten()
+        .find_map(crate::svg::pptx_bounds)
 }
 
 struct PreserveAspectRatio {
